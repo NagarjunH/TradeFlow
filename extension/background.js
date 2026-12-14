@@ -7,6 +7,30 @@ const SUPABASE_URL = 'https://stmmeddkycvhelvxgone.supabase.co';
 const SUPABASE_ANON_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InN0bW1lZGRreWN2aGVsdnhnb25lIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk5MTkyMTIsImV4cCI6MjEwNTQ5NTIxMn0.E0A6jzjg-HXyY-tRw1zKvaVsuNR3JfAHIaSZY2D6tf8';
 
+const TRANSIENT_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526]);
+
+/** Fetch wrapper with automatic retry for transient Cloudflare/Supabase 5xx/52x errors */
+async function fetchWithRetry(url, options = {}, maxRetries = 3) {
+  let lastRes = null;
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, options);
+      if (!TRANSIENT_STATUS_CODES.has(res.status) || attempt === maxRetries) {
+        return res;
+      }
+      lastRes = res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === maxRetries) throw err;
+    }
+    const delayMs = 600 * Math.pow(2, attempt); // 600ms, 1200ms, 2400ms
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  if (lastRes) return lastRes;
+  throw lastErr || new Error('Network request failed');
+}
+
 async function reinjectExtensionScripts() {
   if (!chrome.scripting?.executeScript) return;
   try {
@@ -74,7 +98,7 @@ async function ensureValidSession() {
 
   // Refresh if token expires within 2 minutes
   if (expiresAt && nowSec >= expiresAt - 120 && session.refresh_token) {
-    const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+    const res = await fetchWithRetry(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
       method: 'POST',
       headers: {
         apikey: SUPABASE_ANON_KEY,
@@ -285,7 +309,7 @@ async function syncTradesToSupabase(incomingTrades, senderTab = null, options = 
   };
 
   // 1. Fetch existing trades for user to deduplicate & compute next trade_number
-  const existingRes = await fetch(
+  const existingRes = await fetchWithRetry(
     `${SUPABASE_URL}/rest/v1/trades?select=id,trade_number,trade_date,trade_time,pair,direction,lot_size,pnl,notes&user_id=eq.${encodeURIComponent(userId)}`,
     { headers }
   );
@@ -295,6 +319,9 @@ async function syncTradesToSupabase(incomingTrades, senderTab = null, options = 
       await chrome.storage.local.remove(['session']);
       await updateBadge();
       throw new Error('Session expired. Please reconnect in extension popup.');
+    }
+    if (existingRes.status >= 520 && existingRes.status <= 526) {
+      throw new Error(`Supabase/Cloudflare temporary SSL/gateway error (${existingRes.status}). Wait a few seconds and click Sync again.`);
     }
     throw new Error(`Supabase read error: ${existingRes.status}`);
   }
@@ -415,7 +442,7 @@ async function syncTradesToSupabase(incomingTrades, senderTab = null, options = 
       }),
     }).catch(() => {});
 
-    const insertRes = await fetch(`${SUPABASE_URL}/rest/v1/trades`, {
+    const insertRes = await fetchWithRetry(`${SUPABASE_URL}/rest/v1/trades`, {
       method: 'POST',
       headers: {
         ...headers,
@@ -495,7 +522,7 @@ async function syncAccountBalanceToSupabase(accountInfo, options = {}) {
 
   // Read existing profile current_balance
   const [profRes] = await Promise.all([
-    fetch(`${SUPABASE_URL}/rest/v1/profiles?select=initial_capital,current_balance,base_currency&id=eq.${encodeURIComponent(userId)}`, { headers }),
+    fetchWithRetry(`${SUPABASE_URL}/rest/v1/profiles?select=initial_capital,current_balance,base_currency&id=eq.${encodeURIComponent(userId)}`, { headers }),
   ]);
 
   const profRows = profRes.ok ? await profRes.json() : [];
@@ -585,7 +612,7 @@ async function attachScreenshotToLatestTrade(targetTabId) {
   }
 
   // Find latest trade for this user
-  const latestRes = await fetch(
+  const latestRes = await fetchWithRetry(
     `${SUPABASE_URL}/rest/v1/trades?select=id,trade_number,pair,trade_date,trade_time&user_id=eq.${encodeURIComponent(userId)}&order=trade_date.desc,trade_time.desc,trade_number.desc&limit=1`,
     { headers }
   );
