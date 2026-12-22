@@ -1,8 +1,8 @@
 import { brokerIndex } from '../src/utils/brokerIndex.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { calculatePerformance, calculateXauusdPositionSize, generateEquityCurve } from '../src/utils/TradingEngine.ts';
-import { calculateCoreMetrics, generateEquityCurve as analyticsCurve } from '../src/services/analyticsService.ts';
+import { chartOpening, buildTradingCurve, calculatePerformance, calculateXauusdPositionSize, generateEquityCurve } from '../src/utils/TradingEngine.ts';
+import { generateIntelligenceReport, calculateCoreMetrics, generateEquityCurve as analyticsCurve } from '../src/services/analyticsService.ts';
 import { averageHoldingTime, parseVantageHistoryText, parseVantageTimestamp } from '../src/utils/vantageParser.ts';
 import { OFFICIAL_VANTAGE_CSV } from '../src/utils/vantageStatementData.ts';
 
@@ -69,4 +69,39 @@ test('official order numbers distinguish identical fills while retaining sync fa
   assert.equal(index.has(fill), true);
   assert.equal(index.has({...fill, brokerTicketId: 'vnt_999999999999'}), false);
   assert.equal(index.has({...fill, brokerTicketId: undefined}), true);
+});
+
+test('account charts reconcile with the broker, independently of manual strategy capital', () => {
+  const account = { initialCapital: 663.97, currentBalance: 148.30, brokerBalanceAt: '2026-12-22T12:00Z' };
+  const trades = [trade(-105.75, '14:00'), trade(14.08, '09:00')];
+  const report = generateIntelligenceReport(trades, account);
+  for (const curve of [generateEquityCurve(trades, account), report.equityCurve]) {
+    assert.deepEqual(curve.map(p => p.equity), [239.97, 254.05, 148.30]);
+    assert.equal(curve.at(-1).drawdownUsd, 105.75);
+    assert.equal(curve.at(-1).drawdownPercent, report.core.maxDrawdownPercent);
+    assert.equal(curve.at(-1).returnPercent, -38.2);
+  }
+  assert.equal(report.core.netPnl, -91.67);
+  assert.equal(generateIntelligenceReport(trades, account, 'STRATEGY').equityCurve.at(-1).equity, 678.05);
+  assert.equal(account.initialCapital, 663.97);
+});
+
+test('filtered charts carry earlier closes and exclude later ones from the endpoint', () => {
+  const trades = [trade(20,'09:00'), { ...trade(-5,'09:00'), date: '2026-01-02' },
+    { ...trade(3,'09:00'), date: '2026-01-03' }];
+  for (const account of [{ initialCapital: 100 }, { initialCapital: 999, currentBalance: 118 }]) {
+    const opening = chartOpening(trades, account, '2026-01-02');
+    assert.equal(opening, 120);
+    const points = buildTradingCurve([trades[1]], opening);
+    assert.equal(points.at(-1).equity, 115);
+    assert.equal(points.at(-1).drawdownPercent, 4.17);
+    assert.equal(generateIntelligenceReport([trades[1]], account, 'ACTUAL', opening).equityCurve.at(-1).equity, 115);
+  }
+});
+
+test('charts handle a zero broker balance, no trades, and untouched defaults', () => {
+  const account = { initialCapital: 500, currentBalance: 0, brokerBalanceAt: '2026-12-22T12:00Z' };
+  assert.deepEqual(generateEquityCurve([], account).map(p => p.equity), [0]);
+  assert.deepEqual(generateEquityCurve([trade(-50, '10:00')], account).map(p => p.equity), [50, 0]);
+  assert.equal(generateEquityCurve([trade(-50,'10:00')], { initialCapital: 500, currentBalance: 1000 }).at(-1).equity, 450);
 });

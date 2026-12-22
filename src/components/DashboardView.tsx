@@ -1,3 +1,6 @@
+import { EquityChart } from './EquityChart';
+import { chartOpening, buildTradingCurve } from '../utils/TradingEngine';
+import { getLocalDateIso } from '../utils/localDate';
 import { netInvested } from '../utils/funding';
 import { averageHoldingTime } from '../utils/vantageParser';
 import React, { useState, useMemo } from 'react';
@@ -35,29 +38,6 @@ interface DashboardViewProps {
   selectedDate?: string;
 }
 
-// Catmull-Rom to Cubic Bezier smooth path generator
-function generateSmoothPath(pts: { x: number; y: number }[]): string {
-  if (pts.length === 0) return '';
-  if (pts.length === 1) return `M 55 ${pts[0].y.toFixed(1)} L 675 ${pts[0].y.toFixed(1)}`;
-  if (pts.length === 2) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} L ${pts[1].x.toFixed(1)} ${pts[1].y.toFixed(1)}`;
-
-  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i === 0 ? i : i - 1];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[i + 2] || p2;
-
-    const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = p1.y + (p2.y - p0.y) / 6;
-    const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = p2.y - (p3.y - p1.y) / 6;
-
-    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
-  }
-  return d;
-}
-
 export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   trades = [],
   days = [],
@@ -73,19 +53,8 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   const [startedInput, setStartedInput] = useState<string>('');
   const [isSavingStarted, setIsSavingStarted] = useState(false);
 
-  const [equityTab, setEquityTab] = useState<'$ P&L' | 'R-Multiple' | '% Return' | 'Drawdown'>('$ P&L');
   const [timeframe, setTimeframe] = useState<'7D' | '30D' | '90D' | '6M' | '1Y' | 'ALL'>('ALL');
   const [quickStatsPeriod, setQuickStatsPeriod] = useState<'This Month' | 'All Time'>('This Month');
-  const [hoveredPoint, setHoveredPoint] = useState<{ 
-    date: string; 
-    time?: string;
-    pnl: number; 
-    r: number; 
-    balance: number; 
-    roi: number; 
-    x: number; 
-    y: number;
-  } | null>(null);
   const [hoveredDaily, setHoveredDaily] = useState<{ date: string; pnl: number; count: number } | null>(null);
   const [hoveredDrawdown, setHoveredDrawdown] = useState<{ date: string; ddPct: number; ddUsd: number } | null>(null);
 
@@ -131,7 +100,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   const currSymbol = settings.currency === 'USD' ? '$' : '₹';
   const initialCapital = settings.initialCapital > 0 ? settings.initialCapital : 1000;
   const funding = settings.funding;
-  const formatMoney = new Intl.NumberFormat('en-US', { style: 'currency', currency: settings.currency }).format;
+  const formatMoney = useMemo(() => new Intl.NumberFormat('en-US', { style: 'currency', currency: settings.currency }).format, [settings.currency]);
   const editBaseline = () => {
     setStartedInput(String(initialCapital));
     setIsEditStartedOpen(true);
@@ -213,201 +182,20 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
     };
   }, []);
 
-  // Filter trades for Equity Curve by timeframe (7D, 30D, 90D, 6M, 1Y, ALL)
-  const filteredTradesForCurve = useMemo(() => {
-    if (trades.length === 0) return [];
-    
-    // Sort chronologically
-    const sorted = [...trades].sort((a, b) => new Date(`${a.date}T${a.time || '00:00'}`).getTime() - new Date(`${b.date}T${b.time || '00:00'}`).getTime());
-    
-    if (timeframe === 'ALL') return sorted;
-
-    const now = new Date();
-    let daysAgo = 30;
-    if (timeframe === '7D') daysAgo = 7;
-    else if (timeframe === '30D') daysAgo = 30;
-    else if (timeframe === '90D') daysAgo = 90;
-    else if (timeframe === '6M') daysAgo = 180;
-    else if (timeframe === '1Y') daysAgo = 365;
-
-    const dateKey = (d: Date) => [d.getFullYear(), String(d.getMonth()+1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
-    const end = dateKey(now);
-    now.setDate(now.getDate() - daysAgo + 1);
-    const cutoff = dateKey(now);
-    return sorted.filter(t => t.date >= cutoff && t.date <= end);
-  }, [trades, timeframe]);
-
-  // Equity Curve Points & SVG geometry matching the reference screenshot (Ultra HD Glow)
-  const equityChartData = useMemo(() => {
-    const rawPoints = generateEquityCurve(filteredTradesForCurve, settings);
-
-    const left = 65;
-    const right = 970;
-    const top = 35;
-    const bottom = 270;
-
-    if (rawPoints.length <= 1 && filteredTradesForCurve.length === 0) {
-      // Empty state baseline
-      return {
-        hasData: false,
-        points: [],
-        pathD: `M ${left} 150 L ${right} 150`,
-        areaD: `M ${left} 150 L ${right} 150 L ${right} ${bottom} L ${left} ${bottom} Z`,
-        baselineY: 150,
-        baselinePct: 50,
-        peakPoint: null as any,
-        troughPoint: null as any,
-        yTicks: [],
-        xLabels: [],
-      };
-    }
-
-    // Extract values based on active tab
-    const enrichedPoints = rawPoints.map(p => {
-      const ddPct = p.drawdownPercent;
-      let val = p.equity;
-      if (equityTab === 'R-Multiple') val = p.cumulativeR;
-      else if (equityTab === '% Return') val = p.returnPercent;
-      else if (equityTab === 'Drawdown') val = -ddPct;
-      return { ...p, ddPct, val };
-    });
-
-    const values = enrichedPoints.map(p => p.val);
-    let minVal = Math.min(...values);
-    let maxVal = Math.max(...values);
-
-    // If '$ P&L', ensure initialCapital is in the range so the baseline is always cleanly framed
-    if (equityTab === '$ P&L') {
-      minVal = Math.min(minVal, initialCapital);
-      maxVal = Math.max(maxVal, initialCapital + 20);
-    } else if (equityTab === 'Drawdown') {
-      maxVal = Math.max(maxVal, 0);
-      minVal = Math.min(minVal, -5);
-    } else {
-      minVal = Math.min(minVal, 0);
-      maxVal = Math.max(maxVal, 1);
-    }
-
-    if (minVal === maxVal) {
-      minVal -= 20;
-      maxVal += 20;
-    }
-
-    const pad = (maxVal - minVal) * 0.15;
-    const paddedMin = minVal - pad;
-    const paddedMax = maxVal + pad;
-    const range = paddedMax - paddedMin || 1;
-
-    const coords = enrichedPoints.map((p, idx) => {
-      const x = enrichedPoints.length === 1 ? (left + right) / 2 : left + (idx / (enrichedPoints.length - 1)) * (right - left);
-      const y = bottom - ((p.val - paddedMin) / range) * (bottom - top);
-      return {
-        ...p,
-        x,
-        y,
-        isWin: (p.pnl || 0) > 0.001 || ((p.pnl || 0) === 0 && (p.rMultiple || 0) > 0.001),
-        isLoss: (p.pnl || 0) < -0.001 || ((p.pnl || 0) === 0 && (p.rMultiple || 0) < -0.001),
-        isBE: Math.abs(p.pnl || 0) <= 0.001 && Math.abs(p.rMultiple || 0) <= 0.001,
-      };
-    });
-
-    const pathD = generateSmoothPath(coords);
-    const lastX = coords[coords.length - 1].x;
-    const firstX = coords[0].x;
-    const areaD = `${pathD} L ${lastX.toFixed(1)} ${bottom} L ${firstX.toFixed(1)} ${bottom} Z`;
-
-    // Baseline Y for starting balance line
-    const baselineVal = equityTab === '$ P&L' ? initialCapital : 0;
-    const baselineY = Math.max(top, Math.min(bottom, bottom - ((baselineVal - paddedMin) / range) * (bottom - top)));
-    const baselinePct = Math.max(0, Math.min(100, ((baselineY - top) / (bottom - top)) * 100));
-
-    // Find high peak point and low trough point
-    let peakPoint = coords[0];
-    let troughPoint = coords[0];
-    coords.forEach(pt => {
-      if (pt.val > peakPoint.val) peakPoint = pt;
-      if (pt.val < troughPoint.val) troughPoint = pt;
-    });
-
-    // 6 Clean Y-Ticks
-    const tickCount = 6;
-    const yTicks = Array.from({ length: tickCount }).map((_, i) => {
-      const frac = i / (tickCount - 1);
-      const val = paddedMax - frac * range;
-      const y = top + frac * (bottom - top);
-      let label = '';
-      if (equityTab === '$ P&L') {
-        label = `${currSymbol}${Math.round(val)}`;
-      } else if (equityTab === 'R-Multiple') {
-        label = `${val >= 0 ? '+' : ''}${val.toFixed(1)}R`;
-      } else if (equityTab === 'Drawdown') {
-        label = `${val.toFixed(1)}%`;
-      } else {
-        label = `${val >= 0 ? '+' : ''}${val.toFixed(1)}%`;
-      }
-      return { y, label };
-    });
-
-    // Dynamic X-axis dates from points (formatted like "Oct 1", "Oct 4", "Oct 7")
-    const step = Math.max(1, Math.floor((coords.length - 1) / 7));
-    const xLabels: { label: string; x: number }[] = [];
-    for (let i = 0; i < coords.length; i += step) {
-      const pt = coords[i];
-      if (pt.date && pt.date !== 'Start') {
-        const d = new Date(pt.date + 'T00:00:00');
-        const lbl = isNaN(d.getTime()) ? pt.date : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-        xLabels.push({ label: lbl, x: pt.x });
-      } else if (pt.date === 'Start') {
-        const d = trades[0]?.date ? new Date(trades[0].date + 'T00:00:00') : new Date();
-        const lbl = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-        xLabels.push({ label: lbl, x: pt.x });
-      }
-    }
-    if (xLabels.length === 0) {
-      xLabels.push({ label: 'Oct 1', x: left }, { label: 'Oct 31', x: right });
-    }
-
-    return {
-      hasData: true,
-      points: coords,
-      pathD,
-      areaD,
-      baselineY,
-      baselinePct,
-      peakPoint,
-      troughPoint,
-      yTicks,
-      xLabels,
-    };
-  }, [filteredTradesForCurve, settings, equityTab, currSymbol, initialCapital, trades]);
-
-  // Equity Curve Header Stats & Badges
-  const equityCurveStats = useMemo(() => {
-    const netReturn = filteredTradesForCurve.reduce((sum, trade) => sum + (Number(trade.pnl) || 0), 0);
-    const currentEquity = initialCapital + netReturn;
-    const netReturnPct = initialCapital > 0 ? (netReturn / initialCapital) * 100 : 0;
-    
-    const mTrades = trades.filter(t => t.date && t.date.startsWith(currentMonthStr));
-    const mPnl = mTrades.reduce((sum, t) => sum + (t.pnl || 0), 0);
-    const mReturnPct = initialCapital > 0 ? (mPnl / initialCapital) * 100 : 0;
-
-    let peakEquity = initialCapital;
-    let runningEquity = initialCapital;
-    for (const t of filteredTradesForCurve) {
-      runningEquity += (t.pnl || 0);
-      if (runningEquity > peakEquity) peakEquity = runningEquity;
-    }
-
-    return {
-      currentEquity,
-      netReturn,
-      netReturnPct,
-      monthReturnPct: mReturnPct,
-      monthPnl: mPnl,
-      highestEquity: peakEquity,
-      totalTrades: filteredTradesForCurve.length,
-    };
-  }, [initialCapital, trades, currentMonthStr, filteredTradesForCurve]);
+  const today = getLocalDateIso();
+  const allPoints = useMemo(() => generateEquityCurve(trades, settings), [trades, settings]);
+  const periodPoints = useMemo(() => {
+    if (timeframe === 'ALL') return allPoints;
+    const start = new Date(today + 'T12:00:00');
+    const days = { '7D': 7, '30D': 30, '90D': 90, '6M': 180, '1Y': 365 }[timeframe];
+    start.setDate(start.getDate() - days + 1);
+    const since = getLocalDateIso(start);
+    return buildTradingCurve(trades.filter(t => t.date >= since && t.date <= today),
+      chartOpening(trades, settings, since));
+  }, [trades, settings, today, timeframe, allPoints]);
+  const accountReturn = allPoints[0].equity > 0 ? allPoints.at(-1)!.returnPercent : null;
+  const maxDrop = useMemo(() => allPoints.reduce((max, p) => Math.max(max, p.drawdownPercent), 0), [allPoints]);
+  const hasPercent = allPoints[0].equity > 0;
 
   // Quick stats values
   const quickStats = useMemo(() => {
@@ -593,7 +381,8 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
     const monthTrades = trades.filter(t => t.date && t.date.startsWith(currentMonthStr));
     const monthTradesCount = monthTrades.length;
     const monthPnl = monthTrades.reduce((sum, t) => sum + (t.pnl || 0), 0);
-    const monthReturnPct = initialCapital > 0 ? (monthPnl / initialCapital) * 100 : 0;
+    const monthStart = chartOpening(trades, settings, currentMonthStr + '-01');
+    const monthReturnPct = monthStart > 0 ? (monthPnl / monthStart) * 100 : null;
     const monthWins = monthTrades.filter(t => (t.pnl || 0) > 0.001).length;
     const monthLosses = monthTrades.filter(t => (t.pnl || 0) < -0.001).length;
     const monthWR = monthWins + monthLosses > 0 ? Math.round((monthWins / (monthWins + monthLosses)) * 100) : 0;
@@ -608,7 +397,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       monthReturnPct,
       monthWR,
     };
-  }, [currentYear, currentMonthIdx, currentMonthStr, daysInCurrentMonth, trades, initialCapital]);
+  }, [currentYear, currentMonthIdx, currentMonthStr, daysInCurrentMonth, trades, settings]);
 
   const chronoTrades = useMemo(() => {
     return [...trades].sort((a, b) => new Date(`${a.date}T${a.time || '00:00'}`).getTime() - new Date(`${b.date}T${b.time || '00:00'}`).getTime());
@@ -650,27 +439,9 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   }, [chronoTrades]);
 
   // 2. Drawdown Underwater Data
-  const allDrawdownData = useMemo(() => {
-    const pts: { date: string; ddPct: number; ddUsd: number }[] = [];
-    let currentEquity = initialCapital;
-    let peakEquity = initialCapital;
-
-    pts.push({ date: 'Start', ddPct: 0, ddUsd: 0 });
-
-    chronoTrades.forEach((t) => {
-      currentEquity += (t.pnl || 0);
-      if (currentEquity > peakEquity) peakEquity = currentEquity;
-      const ddUsd = peakEquity - currentEquity;
-      const ddPct = peakEquity > 0 ? (ddUsd / peakEquity) * 100 : 0;
-      pts.push({
-        date: t.date,
-        ddPct: Number(ddPct.toFixed(2)),
-        ddUsd: Number(ddUsd.toFixed(2)),
-      });
-    });
-
-    return pts;
-  }, [chronoTrades, initialCapital]);
+  const allDrawdownData = useMemo(() => allPoints.map(p => ({
+    date: p.index ? p.date : 'Start', ddPct: p.drawdownPercent, ddUsd: p.drawdownUsd,
+  })), [allPoints]);
 
   // 3. Daily SVG Data
   const dailySvgData = useMemo(() => {
@@ -712,7 +483,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
     const bars = items.map((item, i) => {
       const x = L + step * i + step / 2 - bw / 2;
       const y = getY(item.pnl);
-      const height = Math.max(2, Math.abs(baselineY - y));
+      const height = Math.abs(baselineY - y);
       const barY = Math.min(y, baselineY);
       return {
         item,
@@ -739,8 +510,8 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
     const ih = H - T - B;
 
     const pts = allDrawdownData;
-    const maxDdPct = Math.max(0.1, ...pts.map((p) => p.ddPct));
-    const maxScale = Math.max(5, Math.ceil(maxDdPct * 1.25));
+    const maxDdPct = pts.reduce((max,p) => Math.max(max, hasPercent ? p.ddPct : p.ddUsd), 0);
+    const maxScale = Math.max(1, Math.ceil(maxDdPct * 1.12));
 
     const getX = (i: number) => L + (i * iw) / Math.max(1, pts.length - 1);
     const getY = (pct: number) => T + (pct / maxScale) * ih;
@@ -748,12 +519,12 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
     const gridLevels = [0, 0.5, 1].map((ratio) => {
       const pct = maxScale * ratio;
       const y = getY(pct);
-      const label = `-${pct.toFixed(0)}%`;
+      const label = !hasPercent ? formatMoney(-pct) : pct ? '-' + Number(pct.toFixed(1)) + '%' : '0%';
       return { y, label };
     });
 
     const pathD = pts
-      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(p.ddPct).toFixed(1)}`)
+      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${getX(i).toFixed(1)} ${getY(hasPercent ? p.ddPct : p.ddUsd).toFixed(1)}`)
       .join(' ');
 
     const areaD = pts.length > 0
@@ -761,7 +532,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       : '';
 
     return { W, H, L, R, T, B, gridLevels, pathD, areaD, pts, getX, getY };
-  }, [allDrawdownData]);
+  }, [allDrawdownData, hasPercent, formatMoney]);
 
   // Donut circumference
   const donutRadius = 43;
@@ -1040,7 +811,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               {netR >= 0 ? '+' : ''}{netR.toFixed(1)}R
             </span>
             <span className="text-[10px] text-[#786F66] dark:text-[#94A3B8]">
-              {perf.netPnl >= 0 ? '+' : ''}{(initialCapital > 0 ? (perf.netPnl / initialCapital) * 100 : 0).toFixed(1)}% Return
+              {accountReturn == null ? '—' : (accountReturn >= 0 ? '+' : '') + accountReturn.toFixed(1) + '%'} Return
             </span>
           </div>
         </div>
@@ -1118,7 +889,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
           </div>
           <div className="flex items-center justify-between text-[11px] font-mono pt-1.5 border-t border-[#E7E0D6]/60 dark:border-[#242D3D]/80">
             <span className="font-bold text-[#DC2626]">
-              -{perf.maxDrawdownPercent.toFixed(1)}%
+              {hasPercent ? '-' + maxDrop.toFixed(1) + '%' : '—'}
             </span>
             <span className="text-[10px] text-[#786F66] dark:text-[#94A3B8]">
               {maxDrawdownR > 0 ? `-${maxDrawdownR.toFixed(1)}R` : '0.0R'}
@@ -1127,457 +898,28 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
         </div>
       </div>
 
-      {/* 3. Ultra HD Glowing Line Equity Curve (Theme-Aligned Fintech Visuals) */}
-      <div className="w-full bg-[#FAF6EE] dark:bg-[#131822] text-[#1F1A16] dark:text-[#F0F4F8] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-2xs space-y-4 transition-all">
-        {/* Header: Title & Subtitle on Left, 4 Metric Stats on Right */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#E7E0D6]/60 dark:border-[#242D3D]">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#E8F8EE] dark:bg-[#132A1C] border border-[#B7ECC8] dark:border-[#10B981]/30 flex items-center justify-center text-[#15803D] dark:text-[#10B981] shadow-2xs shrink-0">
-              <TrendingUp className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base sm:text-lg font-bold text-[#1F1A16] dark:text-[#F0F4F8] tracking-tight">
-                  Equity Curve
-                </h3>
-                <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-mono font-bold bg-[#E8F8EE] dark:bg-[#10B981]/10 text-[#15803D] dark:text-[#10B981] border border-[#B7ECC8] dark:border-[#10B981]/30">
-                  {timeframe}
-                </span>
-              </div>
-              <p className="text-xs text-[#786F66] dark:text-[#94A3B8] mt-0.5">
-                Starting balance plus closed-trade P&amp;L for this period. Funding excluded.
-              </p>
-            </div>
-          </div>
-
-          {/* 4 Top Stat Badges matching Image 1 */}
-          <div className="flex items-center flex-wrap gap-4 sm:gap-6">
-            <div>
-              <div className="text-lg sm:text-xl font-black font-mono text-[#1F1A16] dark:text-[#F0F4F8] leading-tight">
-                {currSymbol}{equityCurveStats.currentEquity.toFixed(2)}
-              </div>
-              <div className="text-[11px] font-semibold text-[#786F66] dark:text-[#94A3B8] mt-0.5">
-                Strategy equity
-              </div>
-            </div>
-
-            <div className="border-l border-[#E7E0D6] dark:border-[#242D3D] pl-4 sm:pl-6">
-              <div className={`text-lg sm:text-xl font-black font-mono leading-tight ${equityCurveStats.netReturn >= 0 ? 'text-[#15803D] dark:text-[#10B981]' : 'text-[#DC2626] dark:text-[#EF4444]'}`}>
-                {equityCurveStats.netReturn >= 0 ? '+' : '-'}{currSymbol}{Math.abs(equityCurveStats.netReturn).toFixed(2)}
-              </div>
-              <div className={`text-[11px] font-bold font-mono mt-0.5 ${equityCurveStats.netReturn >= 0 ? 'text-[#15803D] dark:text-[#10B981]' : 'text-[#DC2626] dark:text-[#EF4444]'}`}>
-                Net Return ({equityCurveStats.netReturnPct >= 0 ? '+' : ''}{equityCurveStats.netReturnPct.toFixed(1)}%)
-              </div>
-            </div>
-
-            <div className="border-l border-[#E7E0D6] dark:border-[#242D3D] pl-4 sm:pl-6">
-              <div className={`text-lg sm:text-xl font-black font-mono leading-tight ${equityCurveStats.monthReturnPct >= 0 ? 'text-[#15803D] dark:text-[#10B981]' : 'text-[#DC2626] dark:text-[#EF4444]'}`}>
-                {equityCurveStats.monthReturnPct >= 0 ? '+' : ''}{equityCurveStats.monthReturnPct.toFixed(2)}%
-              </div>
-              <div className="text-[11px] font-semibold text-[#786F66] dark:text-[#94A3B8] mt-0.5">
-                This Month
-              </div>
-            </div>
-
-            <div className="border-l border-[#E7E0D6] dark:border-[#242D3D] pl-4 sm:pl-6">
-              <div className="text-lg sm:text-xl font-black font-mono text-[#1F1A16] dark:text-[#F0F4F8] leading-tight">
-                {trades.length}
-              </div>
-              <div className="text-[11px] font-semibold text-[#786F66] dark:text-[#94A3B8] mt-0.5">
-                Total Trades
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Filter Controls Row: Timeframe Pills on Left, Metrics on Right */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 pb-1">
-          {/* Timeframe Pills: 7D, 30D, 90D, 6M, 1Y, ALL */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-            {(['7D', '30D', '90D', '6M', '1Y', 'ALL'] as const).map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => setTimeframe(tf)}
-                className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 ${
-                  timeframe === tf
-                    ? 'bg-[#E8F8EE] dark:bg-[#10B981]/20 border border-[#10B981] text-[#15803D] dark:text-[#10B981] shadow-2xs'
-                    : 'bg-white dark:bg-[#1A2230] border border-[#E7E0D6] dark:border-[#283244] text-[#786F66] dark:text-[#94A3B8] hover:text-[#1F1A16] dark:hover:text-white hover:bg-[#F2ECE0] dark:hover:bg-[#242D3D]'
-                }`}
-              >
-                {tf}
-              </button>
+      <EquityChart
+        points={periodPoints}
+        currency={settings.currency}
+        title="Trading balance"
+        description="Reconstructed from closed trades. Deposits and withdrawals are held constant across the curve."
+        onSelectDate={onSelectDate}
+        controls={
+          <div className="flex gap-1 text-xs" role="group" aria-label="Chart period">
+            {(['7D', '30D', '90D', '6M', '1Y', 'ALL'] as const).map(tf => (
+              <button key={tf} type="button" aria-pressed={timeframe === tf}
+                className="px-2 py-1.5 rounded-lg cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 aria-pressed:bg-emerald-600 aria-pressed:text-white"
+                onClick={() => setTimeframe(tf)}>{tf}</button>
             ))}
           </div>
-
-          {/* Right side: Metric Pills */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-            {(['$ P&L', 'R-Multiple', '% Return', 'Drawdown'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setEquityTab(tab)}
-                className={`px-3.5 py-1 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 ${
-                  equityTab === tab
-                    ? 'bg-[#E8F8EE] dark:bg-[#10B981]/20 border border-[#10B981] text-[#15803D] dark:text-[#10B981] shadow-2xs'
-                    : 'bg-white dark:bg-[#1A2230] border border-[#E7E0D6] dark:border-[#283244] text-[#786F66] dark:text-[#94A3B8] hover:text-[#1F1A16] dark:hover:text-white hover:bg-[#F2ECE0] dark:hover:bg-[#242D3D]'
-                }`}
-              >
-                {tab}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Interactive Ultra HD Glowing SVG Curve Area (1000 x 320) */}
-        <div className="relative pt-2 pb-1 w-full overflow-visible z-10">
-          <svg 
-            className="w-full h-auto block" 
-            role="img" aria-label={"Equity curve · " + equityTab + " · " + filteredTradesForCurve.length + " trades"}
-            viewBox="0 0 1000 320" 
-            shapeRendering="geometricPrecision" 
-            textRendering="geometricPrecision"
-          >
-            <defs>
-              {/* Ultra HD Glow Filter */}
-              <filter id="neonGlowUltra" x="-20%" y="-20%" width="140%" height="140%">
-                <feGaussianBlur stdDeviation="1.5" result="coloredBlur" />
-                <feMerge>
-                  <feMergeNode in="coloredBlur" />
-                  <feMergeNode in="coloredBlur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-
-              {/* Dynamic Line Color Gradient transitioning at baseline */}
-              <linearGradient id="neonLineGrad" x1="0" y1="0" x2="0" y2="100%">
-                <stop offset="0%" stopColor="#10B981" />
-                <stop offset={`${Math.max(0, equityChartData.baselinePct - 3)}%`} stopColor="#10B981" />
-                <stop offset={`${Math.min(100, equityChartData.baselinePct + 3)}%`} stopColor="#EF4444" />
-                <stop offset="100%" stopColor="#EF4444" />
-              </linearGradient>
-
-              {/* Profit Area Green Gradient */}
-              <linearGradient id="profitGrad" x1="0" y1="0" x2="0" y2="100%">
-                <stop offset="0%" stopColor="#10B981" stopOpacity="0.22" />
-                <stop offset="100%" stopColor="#10B981" stopOpacity="0.00" />
-              </linearGradient>
-
-              {/* Drawdown Area Red Gradient */}
-              <linearGradient id="drawdownGrad" x1="0" y1="0" x2="0" y2="100%">
-                <stop offset="0%" stopColor="#EF4444" stopOpacity="0.00" />
-                <stop offset="100%" stopColor="#EF4444" stopOpacity="0.22" />
-              </linearGradient>
-            </defs>
-
-            {/* Micro Horizontal Gridlines & Y-Axis Labels on Left */}
-            {equityChartData.yTicks.map((grid, i) => (
-              <g key={i}>
-                <line 
-                  x1="65" 
-                  y1={grid.y} 
-                  x2="970" 
-                  y2={grid.y} 
-                  stroke="currentColor"
-                  strokeDasharray="2 4" 
-                  strokeWidth="1" 
-                  className="text-[#E7E0D6] dark:text-[#242D3D]"
-                />
-                <text 
-                  x="15" 
-                  y={grid.y + 3.5} 
-                  className="fill-[#786F66] dark:fill-[#8290A8] text-[10px] font-mono"
-                >
-                  {grid.label}
-                </text>
-              </g>
-            ))}
-
-            {/* Starting Balance Dashed Baseline Line */}
-            {equityTab === '$ P&L' && equityChartData.baselineY >= 35 && equityChartData.baselineY <= 270 && (
-              <g>
-                <line
-                  x1="65"
-                  y1={equityChartData.baselineY}
-                  x2="970"
-                  y2={equityChartData.baselineY}
-                  stroke="currentColor"
-                  strokeDasharray="4 4"
-                  strokeWidth="1.2"
-                  className="text-[#786F66] dark:text-[#64748B]"
-                  opacity="0.6"
-                />
-              </g>
-            )}
-
-            {/* Gradient Area Fill (Profit Area) */}
-            <path
-              d={equityChartData.areaD}
-              fill="url(#profitGrad)"
-            />
-
-            {/* Layer 1: Outer Neon Glow Halo */}
-            <path
-              d={equityChartData.pathD}
-              fill="none"
-              stroke="url(#neonLineGrad)"
-              strokeWidth="7"
-              opacity="0.25"
-              filter="url(#neonGlowUltra)"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-
-            {/* Layer 2: Mid Neon Glow Path */}
-            <path
-              d={equityChartData.pathD}
-              fill="none"
-              stroke="url(#neonLineGrad)"
-              strokeWidth="4.5"
-              opacity="0.6"
-              filter="url(#neonGlowUltra)"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-
-            {/* Layer 3: Ultra-Sharp Core Laser Curve */}
-            <path
-              d={equityChartData.pathD}
-              fill="none"
-              stroke="url(#neonLineGrad)"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-
-            {/* Vertical Cursor Tracking Line */}
-            {hoveredPoint && (
-              <line
-                x1={hoveredPoint.x}
-                y1={hoveredPoint.y}
-                x2={hoveredPoint.x}
-                y2={270}
-                stroke="#10B981"
-                strokeDasharray="3 3"
-                strokeWidth="1.5"
-                opacity="0.6"
-              />
-            )}
-
-            {/* High Peak Callout Bubble (matching Image 1) */}
-            {equityChartData.peakPoint && equityChartData.hasData && (
-              <g className="cursor-pointer" onClick={() => onSelectDate?.(equityChartData.peakPoint.date)}>
-                {/* Glowing Green Pin */}
-                <circle
-                  cx={equityChartData.peakPoint.x}
-                  cy={equityChartData.peakPoint.y}
-                  r="7"
-                  fill="#10B981"
-                  fillOpacity="0.25"
-                  className="animate-ping"
-                />
-                <circle
-                  cx={equityChartData.peakPoint.x}
-                  cy={equityChartData.peakPoint.y}
-                  r="5"
-                  fill="#10B981"
-                  stroke="#FFFFFF"
-                  strokeWidth="2"
-                />
-                {/* Callout Bubble */}
-                <g transform={`translate(${Math.max(70, Math.min(920, equityChartData.peakPoint.x))}, ${Math.max(42, equityChartData.peakPoint.y - 12)})`}>
-                  <rect
-                    x="-44"
-                    y="-34"
-                    width="88"
-                    height="30"
-                    rx="8"
-                    className="fill-white dark:fill-[#08140F] stroke-[#10B981]"
-                    strokeWidth="1.2"
-                    filter="url(#neonGlowUltra)"
-                  />
-                  <text x="0" y="-19" textAnchor="middle" className="fill-[#786F66] dark:fill-[#94A3B8]" fontSize="8.5" fontFamily="monospace">
-                    {equityChartData.peakPoint.date}
-                  </text>
-                  <text x="0" y="-8" textAnchor="middle" className="fill-[#15803D] dark:fill-[#00FF88]" fontSize="10.5" fontWeight="bold" fontFamily="monospace">
-                    {currSymbol}{equityChartData.peakPoint.val.toFixed(2)} (High)
-                  </text>
-                </g>
-              </g>
-            )}
-
-            {/* Low Trough Callout Bubble (matching Image 1, shown if trough in drawdown) */}
-            {equityChartData.troughPoint && equityChartData.hasData && equityChartData.troughPoint.val < (equityTab === '$ P&L' ? initialCapital : 0) && (
-              <g className="cursor-pointer" onClick={() => onSelectDate?.(equityChartData.troughPoint.date)}>
-                {/* Glowing Red Pin */}
-                <circle
-                  cx={equityChartData.troughPoint.x}
-                  cy={equityChartData.troughPoint.y}
-                  r="7"
-                  fill="#DC2626"
-                  fillOpacity="0.25"
-                  className="animate-ping"
-                />
-                <circle
-                  cx={equityChartData.troughPoint.x}
-                  cy={equityChartData.troughPoint.y}
-                  r="5"
-                  fill="#DC2626"
-                  stroke="#FFFFFF"
-                  strokeWidth="2"
-                />
-                {/* Callout Bubble */}
-                <g transform={`translate(${Math.max(70, Math.min(920, equityChartData.troughPoint.x))}, ${Math.min(265, equityChartData.troughPoint.y + 12)})`}>
-                  <rect
-                    x="-44"
-                    y="4"
-                    width="88"
-                    height="30"
-                    rx="8"
-                    className="fill-white dark:fill-[#1A0A0C] stroke-[#DC2626]"
-                    strokeWidth="1.2"
-                    filter="url(#neonGlowUltra)"
-                  />
-                  <text x="0" y="19" textAnchor="middle" className="fill-[#786F66] dark:fill-[#94A3B8]" fontSize="8.5" fontFamily="monospace">
-                    {equityChartData.troughPoint.date}
-                  </text>
-                  <text x="0" y="30" textAnchor="middle" className="fill-[#DC2626] dark:fill-[#FF3B30]" fontSize="10.5" fontWeight="bold" fontFamily="monospace">
-                    {currSymbol}{equityChartData.troughPoint.val.toFixed(2)} (Low)
-                  </text>
-                </g>
-              </g>
-            )}
-
-            {/* Invisible Hit Zones for Hover Tracking */}
-            {equityChartData.points.map((pt, idx) => (
-              <g
-                key={`pt-hit-${idx}`}
-                className="cursor-pointer"
-                onMouseEnter={() =>
-                  setHoveredPoint({
-                    date: pt.date,
-                    time: pt.time,
-                    pnl: pt.pnl,
-                    r: pt.rMultiple,
-                    balance: pt.equity,
-                    roi: pt.returnPercent,
-                    x: pt.x,
-                    y: pt.y,
-                  })
-                }
-                onMouseLeave={() => setHoveredPoint(null)}
-                onClick={() => onSelectDate?.(pt.date)}
-              >
-                <circle cx={pt.x} cy={pt.y} r="14" fill="transparent" />
-              </g>
-            ))}
-          </svg>
-
-          {/* Interactive Floating Hover Tooltip (Smart vertical flip so it is NEVER clipped at the top) */}
-          {hoveredPoint && (() => {
-            const isNearTop = hoveredPoint.y < 120; // top 37.5% of chart
-            const topPct = (hoveredPoint.y / 320) * 100;
-            const leftPct = Math.max(16, Math.min(84, (hoveredPoint.x / 1000) * 100));
-
-            return (
-              <div 
-                style={{
-                  left: `${leftPct}%`,
-                  top: `${topPct}%`,
-                  transform: isNearTop ? 'translate(-50%, 14px)' : 'translate(-50%, -100%)',
-                }}
-                className="absolute pointer-events-none bg-white dark:bg-[#0B0F17] rounded-xl p-3 text-xs shadow-2xl border border-[#E7E0D6] dark:border-[#242D3D] z-50 min-w-[145px] text-[#1F1A16] dark:text-white transition-transform duration-75"
-              >
-                <div className="text-[10px] text-[#786F66] dark:text-[#94A3B8] font-mono">
-                  {hoveredPoint.date} {hoveredPoint.time ? `· ${hoveredPoint.time}` : ''}
-                </div>
-                <div className="text-sm font-black font-mono text-[#1F1A16] dark:text-white mt-0.5">
-                  {currSymbol}{hoveredPoint.balance.toFixed(2)}
-                </div>
-                <div className={`text-[10px] font-mono font-bold mt-0.5 ${
-                  hoveredPoint.pnl >= 0 ? 'text-[#15803D] dark:text-[#00FF88]' : 'text-[#DC2626] dark:text-[#FF3B30]'
-                }`}>
-                  {hoveredPoint.pnl >= 0 ? '+' : '-'}{currSymbol}{Math.abs(hoveredPoint.pnl).toFixed(2)} ({hoveredPoint.roi >= 0 ? '+' : ''}{hoveredPoint.roi.toFixed(1)}%)
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* Empty state overlay if no trades */}
-          {!equityChartData.hasData && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center px-4">
-              <div className="p-2.5 rounded-full bg-[#FAF2E6] dark:bg-white/5 text-[#DB9F35] mb-2">
-                <Activity className="w-5 h-5" />
-              </div>
-              <p className="text-xs font-bold text-[#1F1A16] dark:text-white">
-                No trades recorded for this timeframe
-              </p>
-              <p className="text-[11px] text-[#786F66] dark:text-[#94A3B8] mt-0.5 max-w-xs">
-                Log your trades in the Trading Journal or sync Vantage to visualize your equity curve.
-              </p>
-            </div>
-          )}
-        </div>
-
-        {/* X-Axis Dates */}
-        <div className="flex justify-between px-16 text-[10px] font-mono text-[#786F66] dark:text-[#8290A8] border-t border-[#E7E0D6] dark:border-[#242D3D] pt-2.5">
-          {equityChartData.xLabels.map((lbl, i) => (
-            <span key={i}>{lbl.label}</span>
-          ))}
-        </div>
-
-        {/* Footer Strip: Legend on Left, Badges on Right */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-[#E7E0D6] dark:border-[#242D3D]">
-          {/* Legend Items */}
-          <div className="flex items-center flex-wrap gap-4 text-xs font-medium text-[#786F66] dark:text-[#94A3B8]">
-            <div className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#10B981] shadow-xs" />
-              <span className="text-[#1F1A16] dark:text-white text-[11px] font-semibold">Equity (Cumulative P&amp;L)</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="w-4 h-0.5 border-b-2 border-dashed border-[#786F66] dark:border-[#94A3B8]" />
-              <button type="button" className="text-[11px] hover:underline" onClick={editBaseline}>
-                Edit chart baseline ({formatMoney(initialCapital)})
-              </button>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#10B981]/25 border border-[#10B981]" />
-              <span className="text-[11px]">Profit Area</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#DC2626]/20 border border-[#DC2626]" />
-              <span className="text-[11px]">Drawdown Area</span>
-            </div>
-          </div>
-
-          {/* Badges on Right */}
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#081711] border border-[#B7ECC8] dark:border-[#10B981]/40 shadow-2xs">
-              <div className="w-5 h-5 rounded-full bg-[#E8F8EE] dark:bg-[#10B981]/20 text-[#15803D] dark:text-[#00FF88] flex items-center justify-center text-xs font-bold">
-                ↗
-              </div>
-              <div>
-                <div className="text-[9px] text-[#786F66] dark:text-[#94A3B8] leading-none">Highest Equity</div>
-                <div className="text-xs font-black font-mono text-[#15803D] dark:text-[#00FF88] mt-0.5">
-                  {currSymbol}{equityCurveStats.highestEquity.toFixed(2)}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#1A0A0C] border border-[#FBC5C2] dark:border-[#FF3B30]/40 shadow-2xs">
-              <div className="w-5 h-5 rounded-full bg-[#FEECEB] dark:bg-[#FF3B30]/20 text-[#DC2626] dark:text-[#FF3B30] flex items-center justify-center text-xs font-bold">
-                ↘
-              </div>
-              <div>
-                <div className="text-[9px] text-[#786F66] dark:text-[#94A3B8] leading-none">Max Drawdown</div>
-                <div className="text-xs font-black font-mono text-[#DC2626] dark:text-[#FF3B30] mt-0.5">
-                  -{perf.maxDrawdownPercent.toFixed(2)}%
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+        }
+        footer={<div className="flex flex-wrap justify-between gap-2">
+          <span>{currentMonthName} return {calendarWeeksData.monthReturnPct == null ? '—' : calendarWeeksData.monthReturnPct.toFixed(2) + '%'}</span>
+          <button type="button" className="hover:underline" onClick={editBaseline}>
+            Edit strategy capital ({formatMoney(initialCapital)})
+          </button>
+        </div>}
+      />
 
       {/* 4. Quick Execution Stats (Full-Width Responsive 6-KPI Strip) */}
       <div className="bg-[#FAF6EE] dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl p-4 sm:p-5 shadow-2xs transition-colors space-y-3">
@@ -1834,7 +1176,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                     Drawdown analysis
                   </h3>
                   <p className="text-[11px] text-[#786F66] dark:text-[#94A3B8]">
-                    Decline from previous equity peak
+                    Decline from the reconstructed trading peak
                   </p>
                 </div>
               </div>
@@ -1896,7 +1238,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                   <circle
                     key={i}
                     cx={drawdownSvgData.getX(i)}
-                    cy={drawdownSvgData.getY(pt.ddPct)}
+                    cy={drawdownSvgData.getY(hasPercent ? pt.ddPct : pt.ddUsd)}
                     r={hoveredDrawdown?.date === pt.date ? 4.5 : 2.5}
                     fill="#DC2626"
                     stroke="#FFFFFF"
@@ -1909,7 +1251,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
 
                 {/* X labels */}
                 <text x={drawdownSvgData.L} y={drawdownSvgData.H - 8} className="fill-[#786F66] dark:fill-[#8290A8] text-[9px] font-mono">
-                  Peak Start
+                  Opening
                 </text>
                 <text
                   x={drawdownSvgData.W - drawdownSvgData.R}
@@ -1925,7 +1267,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               {hoveredDrawdown && (
                 <div className="absolute top-2 left-1/2 -translate-x-1/2 bg-[#1F1A16] dark:bg-[#0B0F17] text-white px-2.5 py-1 rounded-lg text-[10px] font-mono shadow-lg border border-[#3A322A] dark:border-[#242D3D] pointer-events-none z-20 whitespace-nowrap">
                   <span>{hoveredDrawdown.date}: </span>
-                  <span className="text-[#F87171] font-bold">-{hoveredDrawdown.ddPct.toFixed(2)}%</span>
+                  <span className="text-[#F87171] font-bold">{hasPercent && '-' + hoveredDrawdown.ddPct.toFixed(2) + '%'}</span>
                   <span className="text-[#9E958C] ml-1.5">(-{currSymbol}{hoveredDrawdown.ddUsd.toFixed(2)})</span>
                 </div>
               )}
@@ -1935,7 +1277,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
           <div className="flex items-center justify-between text-xs pt-3 mt-2 border-t border-[#E7E0D6]/50 dark:border-[#242D3D]">
             <span className="text-[#786F66] dark:text-[#94A3B8]">Maximum drawdown</span>
             <b className="text-[#DC2626] dark:text-[#F87171] font-mono">
-              -{perf.maxDrawdownPercent.toFixed(2)}% (-{currSymbol}{perf.maxDrawdownUsd.toFixed(2)})
+              {hasPercent && '-' + maxDrop.toFixed(2) + '% · '}{formatMoney(-perf.maxDrawdownUsd)}
             </b>
           </div>
         </div>
@@ -2097,7 +1439,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
             </span>
           </div>
           <div className="font-mono font-bold text-[11px] text-[#786F66] dark:text-[#94A3B8]">
-            {calendarWeeksData.monthTradesCount} trades • {currSymbol}{calendarWeeksData.monthPnl.toFixed(2)} • ↗ {calendarWeeksData.monthReturnPct >= 0 ? '+' : ''}{calendarWeeksData.monthReturnPct.toFixed(1)}% • {calendarWeeksData.monthWR}% WR
+            {calendarWeeksData.monthTradesCount} trades • {currSymbol}{calendarWeeksData.monthPnl.toFixed(2)} • {calendarWeeksData.monthReturnPct == null ? '—' : calendarWeeksData.monthReturnPct.toFixed(1) + '%'} • {calendarWeeksData.monthWR}% WR
           </div>
         </div>
 
@@ -2286,7 +1628,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                   <tbody className="divide-y divide-[#E7E0D6]/40 dark:divide-[#242D3D]">
                     {recentTradesList.map((t) => (
                       <tr 
-                        key={t.id} 
+                        key={t.id ?? t.tradeNumber}
                         onClick={() => onSelectDate?.(t.date)}
                         className="hover:bg-[#F2ECE0]/60 dark:hover:bg-[#1C2331]/60 transition-colors cursor-pointer"
                       >
@@ -2475,7 +1817,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                   />
                 </div>
                 <p className="text-[10px] text-[#786F66] dark:text-[#94A3B8]">
-                  Used for strategy charts, risk and returns. Changing this does not change Vantage funding or trading P&amp;L.
+                  Used for strategy simulations, risk limits and unsynced accounts. Changing this does not change Vantage funding or trading P&amp;L.
                 </p>
               </div>
 

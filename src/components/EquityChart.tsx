@@ -1,283 +1,178 @@
-import React, { useState } from 'react';
-import { TrendingUp, Activity } from 'lucide-react';
-import type { EquityCurvePoint, PerformanceMetrics } from '../utils/TradingEngine';
+import { useId, useMemo, useState, type ReactNode } from 'react';
+import type { EquityCurvePoint } from '../utils/TradingEngine';
 
 interface EquityChartProps {
   points: EquityCurvePoint[];
-  perf: PerformanceMetrics;
   currency: string;
+  title: string;
+  description: string;
+  controls?: ReactNode;
+  footer?: ReactNode;
+  onSelectDate?: (date: string) => void;
 }
 
-type ChartMetric = 'USD' | 'R' | 'PERCENT';
+const metrics = ['Balance', 'P&L', 'Return', 'R-multiple', 'Drawdown'] as const;
+type Metric = typeof metrics[number];
 
-export const EquityChart: React.FC<EquityChartProps> = ({
-  points,
-  perf,
-  currency,
-}) => {
-  const [metric, setMetric] = useState<ChartMetric>('USD');
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-
-  const currSymbol = currency === 'USD' ? '$' : '₹';
-
-  const getYValue = (p: EquityCurvePoint) => {
-    if (metric === 'USD') return p.equity;
-    if (metric === 'R') return p.cumulativeR;
-    return p.returnPercent;
-  };
-
-  // Dynamic values calculation
-  const values = points.length > 0 ? points.map(getYValue) : [perf.initialCapital || 1000];
-  const minVal = Math.min(...values);
-  const maxVal = Math.max(...values);
-  const range = maxVal - minVal === 0 ? 1 : maxVal - minVal;
-  const padding = range * 0.18;
-  const yMin = minVal - padding;
-  const yMax = maxVal + padding;
-  const effectiveRange = yMax - yMin;
-
-  // Dynamic peak balance calculation
-  const peakBalance = points.length > 0
-    ? Math.max(perf.initialCapital || 1000, ...points.map((p) => p.equity))
-    : perf.initialCapital || 1000;
-
-  const width = 600;
-  const height = 230;
-  const chartPadding = { top: 20, right: 20, bottom: 30, left: 45 };
-  const innerWidth = width - chartPadding.left - chartPadding.right;
-  const innerHeight = height - chartPadding.top - chartPadding.bottom;
-
-  const coords = points.map((p, i) => {
-    const x = chartPadding.left + (points.length === 1 ? innerWidth / 2 : (i / (points.length - 1)) * innerWidth);
-    const yVal = getYValue(p);
-    const y = chartPadding.top + innerHeight - ((yVal - yMin) / effectiveRange) * innerHeight;
-    return { x, y, point: p };
+function geometry(points: EquityCurvePoint[], metric: Metric) {
+  const opening = points[0].equity;
+  const baseline = metric === 'Balance' ? opening : 0;
+  const values = points.map(p => {
+    switch (metric) {
+      case 'Balance': return p.equity;
+      case 'P&L': return Number((p.equity - opening).toFixed(2));
+      case 'Return': return p.returnPercent;
+      case 'R-multiple': return p.cumulativeR;
+      case 'Drawdown': return -p.drawdownPercent;
+    }
   });
+  let low = baseline;
+  let high = baseline;
+  let drop = 0;
+  let dropPct = 0;
+  for (const [i, value] of values.entries()) {
+    low = Math.min(low, value);
+    high = Math.max(high, value);
+    drop = Math.max(drop, points[i].drawdownUsd);
+    dropPct = Math.max(dropPct, points[i].drawdownPercent);
+  }
+  const pad = Math.max(0.03, (high - low) * 0.1);
+  const top = high + pad;
+  const span = high - low + 2 * pad;
+  const y = (value: number) => 100 * (top - value) / span;
+  const x = (i: number) => 100 * i / Math.max(1, values.length - 1);
+  const flagged = points.filter(p => p.isViolation);
+  const line = values.map((value, i) =>
+    (i ? 'L' : 'M') + (10 * x(i)).toFixed(3) + ' ' + (3 * y(value)).toFixed(3)).join(' ');
+  const zero = y(baseline);
+  const area = line + ' L1000 ' + (3 * zero) + ' L0 ' + (3 * zero) + ' Z';
+  const ticks = Array.from({ length: 5 }, (_, i) => top - span * i / 4);
+  return { x, y, values, flagged, line, area, ticks, zero, drop, dropPct, low, high };
+}
 
-  const pathD = coords.reduce((acc, curr, idx) => {
-    return idx === 0 ? `M ${curr.x} ${curr.y}` : `${acc} L ${curr.x} ${curr.y}`;
-  }, '');
-
-  const areaD = coords.length > 0
-    ? `${pathD} L ${coords[coords.length - 1].x} ${chartPadding.top + innerHeight} L ${coords[0].x} ${chartPadding.top + innerHeight} Z`
-    : '';
-
-  const formatLabel = (val: number) => {
-    if (metric === 'USD') return `${currSymbol}${val.toFixed(0)}`;
-    if (metric === 'R') return `${val >= 0 ? '+' : ''}${val.toFixed(1)}R`;
-    return `${val >= 0 ? '+' : ''}${val.toFixed(1)}%`;
+export function EquityChart({ points, currency, title, description, controls, footer, onSelectDate }: EquityChartProps) {
+  const [selection, setSelection] = useState<Metric>('Balance');
+  const [cursor, setCursor] = useState<number | null>(null);
+  const gradient = useId();
+  const money = useMemo(() => new Intl.NumberFormat('en-US', { style: 'currency', currency }).format, [currency]);
+  const start = points[0];
+  const last = points[points.length - 1];
+  const count = points.length - 1;
+  const net = Number((last.equity - start.equity).toFixed(2));
+  const available = (m: Metric) => start.equity > 0 || (m !== 'Return' && m !== 'Drawdown');
+  const metric = available(selection) ? selection : 'Balance';
+  const chart = useMemo(() => geometry(points, metric), [points, metric]);
+  const format = (v: number) => {
+    const n = Number(v.toFixed(2));
+    if (metric === 'Balance' || metric === 'P&L') return money(n);
+    return n.toFixed(2) + (metric === 'R-multiple' ? 'R' : '%');
   };
-
-  const hoveredPoint = hoveredIndex !== null ? coords[hoveredIndex] : null;
-
+  const index = Math.min(cursor ?? count, count);
+  const selected = points[index];
+  const value = chart.values[index];
+  const sign = (v: number) => v > 0 ? '+' : '';
+  const pct = start.equity > 0 ? sign(last.returnPercent) + last.returnPercent.toFixed(2) + '%' : '—';
+  const red = '#e05260';
+  const green = '#059c78';
+  const tone = value < chart.values[0] ? red : green;
+  const muted = 'text-stone-500 dark:text-slate-400';
+  const dateLabel = (date: string) => new Date(date + 'T12:00:00').toLocaleDateString('en-US', {
+    month: 'short', day: 'numeric', year: start.date.slice(0, 4) !== last.date.slice(0, 4) ? '2-digit' : undefined,
+  });
+  const inspect = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setCursor(Math.max(0, Math.min(count, Math.round(count * (e.clientX - rect.left) / rect.width))));
+  };
   return (
-    <div className="bg-white dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col justify-between h-full transition-colors">
-      {/* Chart Header & Toggles */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E7E0D6]/60 dark:border-[#242D3D]">
-        <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg bg-[#10B981]/15 flex items-center justify-center text-[#10B981]">
-            <TrendingUp className="w-4 h-4" />
+    <section aria-label={title} className="min-w-0 rounded-2xl border border-[#E7E0D6] bg-[#FAF6EE] p-4 sm:p-5 dark:border-[#242D3D] dark:bg-[#131822]">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-base font-bold tracking-tight">{title}</h3>
+        {controls}
+      </header>
+      <p className={'mt-1 text-xs ' + muted}>{description}</p>
+      <dl className="my-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
+        {[
+          ['Opening', money(start.equity)], ['Trading P&L', sign(net) + money(net)],
+          ['Closing', money(last.equity)], ['Return', pct],
+        ].map(([label, amount], i) => (
+          <div key={label}>
+            <dt className={'text-xs ' + muted}>{label}</dt>
+            <dd className="mt-1 font-mono text-lg font-bold tracking-tight sm:text-xl"
+              style={{ color: i % 2 && net ? (net < 0 ? red : green) : undefined }}>{amount}</dd>
           </div>
-          <div>
-            <h3 className="text-xs sm:text-sm font-black uppercase tracking-wide text-[#1F1A16] dark:text-[#F0F4F8]">
-              Account Equity Curve
-            </h3>
-            <p className="text-[10px] text-[#786F66] dark:text-[#94A3B8]">
-              Dynamic trade-by-trade capital growth
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* Toggles */}
-          <div className="flex bg-[#FAF7F2] dark:bg-[#1A2230] p-0.5 rounded-lg border border-[#E7E0D6] dark:border-[#283244]">
-            <button
-              onClick={() => setMetric('USD')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                metric === 'USD'
-                  ? 'bg-[#10B981] text-white shadow-xs'
-                  : 'text-[#786F66] dark:text-[#94A3B8] hover:text-[#1F1A16] dark:hover:text-[#F0F4F8]'
-              }`}
-            >
-              {currSymbol} P&L
-            </button>
-            <button
-              onClick={() => setMetric('R')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                metric === 'R'
-                  ? 'bg-[#10B981] text-white shadow-xs'
-                  : 'text-[#786F66] dark:text-[#94A3B8] hover:text-[#1F1A16] dark:hover:text-[#F0F4F8]'
-              }`}
-            >
-              R-Multiple
-            </button>
-            <button
-              onClick={() => setMetric('PERCENT')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
-                metric === 'PERCENT'
-                  ? 'bg-[#10B981] text-white shadow-xs'
-                  : 'text-[#786F66] dark:text-[#94A3B8] hover:text-[#1F1A16] dark:hover:text-[#F0F4F8]'
-              }`}
-            >
-              % Return
-            </button>
-          </div>
-        </div>
+        ))}
+      </dl>
+      <div role="group" aria-label="Chart metric" className="flex flex-wrap gap-1 border-b border-stone-300/50 pb-3 dark:border-slate-700">
+        {metrics.map(m => (
+          <button key={m} type="button" aria-pressed={metric === m} disabled={!available(m)}
+            title={available(m) ? m : 'Requires a positive opening balance'}
+            className="cursor-pointer rounded-lg px-2 py-1.5 text-xs font-semibold hover:bg-black/5 disabled:opacity-40 aria-pressed:bg-stone-800 aria-pressed:text-white dark:hover:bg-white/10 dark:aria-pressed:bg-slate-200 dark:aria-pressed:text-slate-900"
+            onClick={() => { setSelection(m); setCursor(null); }}>{m}</button>
+        ))}
       </div>
-
-      {/* Main Grid: SVG Curve on Left, Stats Column on Right */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center pt-2">
-        {/* Left SVG Line Chart */}
-        <div className="lg:col-span-8 relative">
-          {points.length <= 1 ? (
-            <div className="h-[200px] flex flex-col items-center justify-center text-center p-6 bg-[#FAF7F2]/50 dark:bg-[#0E121B]/50 rounded-xl border border-dashed border-[#E7E0D6] dark:border-[#283244]">
-              <Activity className="w-8 h-8 text-[#10B981] mb-2 animate-pulse" />
-              <p className="text-xs font-bold text-[#1F1A16] dark:text-[#F0F4F8]">
-                Awaiting Trades Data
-              </p>
-              <p className="text-[11px] text-[#786F66] dark:text-[#94A3B8] max-w-xs mt-0.5">
-                Starting baseline: {currSymbol}{(perf.initialCapital || 1000).toLocaleString()}. Log your trades to visualize your live growth curve.
-              </p>
-            </div>
-          ) : (
-            <svg
-              viewBox={`0 0 ${width} ${height}`}
-              className="w-full h-auto overflow-visible select-none"
-            >
-              <defs>
-                <linearGradient id="tradeflowGreenGradient" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#10B981" stopOpacity="0.30" />
-                  <stop offset="100%" stopColor="#10B981" stopOpacity="0.0" />
-                </linearGradient>
-              </defs>
-
-              {/* Grid lines */}
-              {[0, 0.33, 0.66, 1].map((ratio) => {
-                const y = chartPadding.top + innerHeight * ratio;
-                const val = yMax - effectiveRange * ratio;
-                return (
-                  <g key={ratio}>
-                    <line
-                      x1={chartPadding.left}
-                      y1={y}
-                      x2={width - chartPadding.right}
-                      y2={y}
-                      stroke="currentColor"
-                      className="text-[#E7E0D6] dark:text-[#242D3D]"
-                      strokeWidth="1"
-                    />
-                    <text
-                      x={chartPadding.left - 6}
-                      y={y + 3}
-                      textAnchor="end"
-                      className="fill-[#9E958C] dark:fill-[#64748B]"
-                      fontSize="9"
-                      fontFamily="monospace"
-                    >
-                      {formatLabel(val)}
-                    </text>
-                  </g>
-                );
-              })}
-
-              {/* Gradient Fill & Green Line */}
-              {areaD && <path d={areaD} fill="url(#tradeflowGreenGradient)" />}
-
-              <path
-                d={pathD}
-                fill="none"
-                stroke="#10B981"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-
-              {/* Dots on Trades */}
-              {coords.map((c, i) => {
-                if (i === 0) return null;
-                const isHovered = hoveredIndex === i;
-                const isViolation = c.point.isViolation;
-                return (
-                  <circle
-                    key={i}
-                    cx={c.x}
-                    cy={c.y}
-                    r={isHovered ? 5.5 : isViolation ? 4 : 3.5}
-                    fill={isViolation ? '#DC2626' : '#10B981'}
-                    stroke="#FFFFFF"
-                    strokeWidth="1.5"
-                    className="cursor-pointer transition-all duration-150"
-                    onMouseEnter={() => setHoveredIndex(i)}
-                    onMouseLeave={() => setHoveredIndex(null)}
-                  />
-                );
-              })}
-            </svg>
-          )}
-
-          {/* Hover Tooltip */}
-          {hoveredPoint && hoveredIndex !== null && (
-            <div 
-              className="absolute z-10 pointer-events-none bg-[#1F1A16] dark:bg-[#1E293B] text-white rounded-lg px-2.5 py-1.5 shadow-xl text-[10px] space-y-0.5 border border-[#334155]"
-              style={{
-                left: Math.min(Math.max(hoveredPoint.x * 0.75 - 40, 10), 300),
-                top: Math.max(hoveredPoint.y * 0.75 - 50, 10),
-              }}
-            >
-              <div className="flex justify-between gap-2 text-[#94A3B8]">
-                <span>{hoveredPoint.point.date}</span>
-                <span className={hoveredPoint.point.rMultiple >= 0 ? 'text-[#34D399]' : 'text-[#F87171]'}>
-                  {hoveredPoint.point.rMultiple >= 0 ? `+${hoveredPoint.point.rMultiple}R` : `${hoveredPoint.point.rMultiple}R`}
-                </span>
+      {!count ? <p className={'py-12 text-center text-sm ' + muted}>No closed trades in this period.</p> : (
+        <>
+          <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2 text-xs tabular-nums">
+            <span className={muted}>
+              {index ? [selected.date, selected.time, '#' + (selected.tradeNumber ?? index), selected.pair, selected.order,
+                selected.isViolation ? 'Flagged' : ''].filter(Boolean).join(' · ') : 'Before first close'}
+            </span>
+            <span className="font-mono font-semibold">
+              {metric} <span style={{ color: tone }}>{format(value)}</span>
+              {index > 0 && <span className={'ml-3 ' + muted}>Trade {sign(selected.pnl) + money(selected.pnl)}</span>}
+            </span>
+          </div>
+          <div className="relative mr-2 mt-2 mb-9 h-56 sm:h-72" style={{ marginLeft: Math.max(8, ...chart.ticks.map(t => format(t).length + 1)) * 7 }}>
+            {chart.ticks.map((tick, i) => (
+              <div key={i} className="absolute w-full border-t border-dashed border-stone-300/70 dark:border-slate-700/70" style={{ top: i * 25 + '%' }}>
+                <span className={'absolute right-full mr-2 -translate-y-1/2 font-mono text-[11px] ' + muted}>{format(tick)}</span>
               </div>
-              <div className="font-bold font-mono text-[#10B981]">
-                {currSymbol}{hoveredPoint.point.equity.toFixed(2)}
-              </div>
+            ))}
+            <div role="slider" tabIndex={0} aria-label={metric + ' by closed trade'} aria-valuemin={0} aria-valuemax={count}
+              aria-valuenow={index} aria-valuetext={(index ? selected.date : 'Opening') + ' ' + format(value)}
+              className="absolute inset-0 cursor-crosshair touch-pan-y outline-offset-4 focus-visible:outline-emerald-500"
+              onPointerMove={inspect} onPointerDown={inspect} onPointerLeave={e => { if (e.pointerType === 'mouse') setCursor(null); }} onBlur={() => setCursor(null)}
+              onClick={() => { if (index) onSelectDate?.(selected.date); }}
+              onKeyDown={e => {
+                if (e.key === 'ArrowLeft') setCursor(Math.max(0, index - 1));
+                else if (e.key === 'ArrowRight') setCursor(Math.min(count, index + 1));
+                else if (e.key === 'Home') setCursor(0);
+                else if (e.key === 'End') setCursor(count);
+                else if (e.key === 'Enter' && index) onSelectDate?.(selected.date);
+                else return;
+                e.preventDefault();
+              }}>
+              <svg aria-hidden="true" className="absolute inset-0 h-full w-full overflow-visible" viewBox="0 0 1000 300" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id={gradient} gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="300">
+                    <stop offset={chart.zero / 100} stopColor={green} />
+                    <stop offset={chart.zero / 100} stopColor={red} />
+                  </linearGradient>
+                </defs>
+                <path d={chart.area} fill={'url(#' + gradient + ')'} opacity=".12" />
+                <path d={'M0 ' + chart.zero * 3 + ' H1000'} stroke="currentColor" opacity=".45" strokeDasharray="5 5" vectorEffect="non-scaling-stroke" />
+                <path d={chart.line} fill="none" stroke={'url(#' + gradient + ')'} strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
+              </svg>
+              {chart.flagged.map(p => (
+                <span key={p.index} aria-hidden="true" className="absolute size-2 -translate-x-1/2 -translate-y-1/2 rotate-45 border border-white bg-amber-500"
+                  style={{ left: chart.x(p.index) + '%', top: chart.y(chart.values[p.index]) + '%' }} />
+              ))}
+              <div className="absolute inset-y-0 border-l border-dotted border-current/50" style={{ left: chart.x(index) + '%' }} />
+              <span className="absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-sm"
+                style={{ left: chart.x(index) + '%', top: chart.y(value) + '%', backgroundColor: tone }} />
             </div>
-          )}
-        </div>
-
-        {/* Right Side Stats Column (Dynamic Performance) */}
-        <div className="lg:col-span-4 pl-0 lg:pl-4 border-t lg:border-t-0 lg:border-l border-[#E7E0D6] dark:border-[#242D3D] space-y-2.5 text-xs font-mono">
-          <div>
-            <span className="text-[10px] text-[#786F66] dark:text-[#94A3B8] block font-sans">Starting Balance</span>
-            <span className="font-bold text-sm">
-              {currSymbol}{(perf?.initialCapital || 1000).toLocaleString()}.00
-            </span>
+            <div className={'absolute top-full mt-2 flex w-full justify-between text-[11px] ' + muted}>
+              <span>{dateLabel(start.date)}</span><span>{count} {count === 1 ? 'close' : 'closes'}</span><span>{dateLabel(last.date)}</span>
+            </div>
           </div>
-
-          <div>
-            <span className="text-[10px] text-[#786F66] dark:text-[#94A3B8] block font-sans">Current Balance</span>
-            <span className="font-bold text-sm">
-              {currSymbol}{(perf?.currentBalance ?? 1000).toFixed(2)}
-            </span>
+          <div className={'flex flex-wrap justify-between gap-2 border-t border-stone-300/50 pt-3 text-xs tabular-nums dark:border-slate-700 ' + muted}>
+            <span>{metric} low <b>{format(chart.low)}</b> · high <b>{format(chart.high)}</b></span>
+            {!!chart.flagged.length && <span><span className="text-amber-500">◆</span> {chart.flagged.length} flagged</span>}
+            <span>Max drawdown <b>{money(chart.drop)}{start.equity > 0 && ' (' + chart.dropPct.toFixed(2) + '%)'}</b></span>
           </div>
-
-          <div>
-            <span className="text-[10px] text-[#786F66] dark:text-[#94A3B8] block font-sans">Net P&L</span>
-            <span className={`font-bold text-sm ${(perf?.netPnl || 0) >= 0 ? 'text-[#10B981]' : 'text-[#DC2626]'}`}>
-              {(perf?.netPnl || 0) >= 0 ? `+${currSymbol}${(perf?.netPnl || 0).toFixed(2)}` : `-${currSymbol}${Math.abs(perf?.netPnl || 0).toFixed(2)}`}
-              <span className="text-[11px] ml-1">
-                ({(perf?.roiPercent || 0) >= 0 ? `+${(perf?.roiPercent || 0).toFixed(1)}%` : `${(perf?.roiPercent || 0).toFixed(1)}%`})
-              </span>
-            </span>
-          </div>
-
-          <div>
-            <span className="text-[10px] text-[#786F66] dark:text-[#94A3B8] block font-sans">Peak Balance</span>
-            <span className="font-bold text-sm">
-              {currSymbol}{peakBalance.toFixed(2)}
-            </span>
-          </div>
-
-          <div>
-            <span className="text-[10px] text-[#786F66] dark:text-[#94A3B8] block font-sans">Max Drawdown</span>
-            <span className="font-bold text-[#DC2626] text-sm">
-              -{currSymbol}{(perf?.maxDrawdownUsd || 0).toFixed(2)} ({(perf?.maxDrawdownPercent || 0).toFixed(1)}%)
-            </span>
-          </div>
-        </div>
-      </div>
-    </div>
+        </>
+      )}
+      {footer && <div className={'mt-3 text-xs ' + muted}>{footer}</div>}
+    </section>
   );
-};
+}

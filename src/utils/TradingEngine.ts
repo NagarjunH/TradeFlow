@@ -44,6 +44,8 @@ export interface DisciplineMetrics {
 export interface EquityCurvePoint {
   index: number;
   tradeNumber?: number;
+  pair?: string;
+  order?: string;
   date: string;
   time?: string;
   equity: number;
@@ -332,8 +334,26 @@ export function calculateDiscipline(trades: Trade[]): DisciplineMetrics {
   };
 }
 
+// Reverse closed P&L from the broker balance. This is a constant-funding
+// reconstruction, not a ledger of when cash entered or left the account.
+export function chartOpening(trades: Trade[], settings: AppSettings, since?: string): number {
+  const capital = settings.initialCapital > 0 ? settings.initialCapital : 1000;
+  const synced = hasVerifiedBrokerBalance(settings, trades.length, capital);
+  let opening = synced ? settings.currentBalance : capital;
+  for (const trade of trades) {
+    const earlier = !!since && trade.date < since;
+    const pnl = Number(trade.pnl) || 0;
+    if (synced && !earlier) opening -= pnl;
+    if (!synced && earlier) opening += pnl;
+  }
+  return Number(opening.toFixed(2));
+}
+
 export function generateEquityCurve(trades: Trade[], settings: AppSettings): EquityCurvePoint[] {
-  const initialCapital = settings.initialCapital || 1000;
+  return buildTradingCurve(trades, chartOpening(trades, settings));
+}
+
+export function buildTradingCurve(trades: Trade[], initialCapital: number, flagged = (trade: Trade) => trade.execution === 'VIOLATION'): EquityCurvePoint[] {
   const sorted = [...trades].sort((a, b) => new Date(`${a.date}T${a.time || '00:00'}`).getTime() - new Date(`${b.date}T${b.time || '00:00'}`).getTime());
 
   const points: EquityCurvePoint[] = [
@@ -370,6 +390,8 @@ export function generateEquityCurve(trades: Trade[], settings: AppSettings): Equ
     points.push({
       index: i + 1,
       tradeNumber: t.tradeNumber,
+      pair: t.pair,
+      order: t.order,
       date: t.date,
       time: t.time,
       equity: Number(currentEquity.toFixed(2)),
@@ -380,7 +402,7 @@ export function generateEquityCurve(trades: Trade[], settings: AppSettings): Equ
       peakEquity: Number(peakEquity.toFixed(2)),
       drawdownUsd: Number(ddUsd.toFixed(2)),
       drawdownPercent: Number(ddPct.toFixed(2)),
-      isViolation: t.execution === 'VIOLATION',
+      isViolation: flagged(t),
     });
   });
 

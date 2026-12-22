@@ -1,3 +1,5 @@
+import { chartOpening } from '../utils/TradingEngine';
+import { getLocalDateIso } from '../utils/localDate';
 import { useDateFilter } from '../contexts/useDateFilter';
 import React, { useState, useMemo } from 'react';
 import { 
@@ -44,7 +46,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   selectedDate,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<AnalyticsSubTab>('overview');
-  const [performanceMode, setPerformanceMode] = useState<PerformanceMode>('STRATEGY');
+  const [performanceMode, setPerformanceMode] = useState<PerformanceMode>('ACTUAL');
   const [timeframe, setTimeframe] = useState<'7D' | '30D' | '90D' | '1Y' | 'ALL'>('ALL');
   const [marketFilter, setMarketFilter] = useState<MarketType>('All');
   const [tableResultFilter, setTableResultFilter] = useState<'All' | 'Win' | 'Loss'>('All');
@@ -54,24 +56,17 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const currSymbol = settings?.currency === 'USD' ? '$' : '₹';
 
   // 1. Filter trades by Timeframe, Market, and optional active date
+  const today = getLocalDateIso();
+  const since = useMemo(() => {
+    if (filterBySelectedDate && selectedDate) return selectedDate;
+    if (timeframe === 'ALL') return undefined;
+    const start = new Date(today + 'T12:00:00');
+    start.setDate(start.getDate() - ({ '7D': 7, '30D': 30, '90D': 90, '1Y': 365 })[timeframe] + 1);
+    return getLocalDateIso(start);
+  }, [filterBySelectedDate, selectedDate, timeframe, today]);
   const filteredTrades = useMemo(() => {
-    let list = [...trades];
-
-    // Optional single-day lock if user clicks the date filter pill
-    if (filterBySelectedDate && selectedDate) {
-      list = list.filter((t) => t.date === selectedDate);
-    } else if (timeframe !== 'ALL') {
-      const now = new Date();
-      let daysAgo = 30;
-      if (timeframe === '7D') daysAgo = 7;
-      else if (timeframe === '30D') daysAgo = 30;
-      else if (timeframe === '90D') daysAgo = 90;
-      else if (timeframe === '1Y') daysAgo = 365;
-
-      const cutoff = new Date(now.getTime() - daysAgo * 24 * 60 * 60 * 1000);
-      const cutoffStr = cutoff.toISOString().split('T')[0];
-      list = list.filter((t) => t.date && t.date >= cutoffStr);
-    }
+    const until = filterBySelectedDate && selectedDate ? selectedDate : today;
+    let list = since ? trades.filter(t => t.date >= since && t.date <= until) : [...trades];
 
     // Filter by Market
     if (marketFilter !== 'All') {
@@ -80,12 +75,12 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 
     // Chronological order for curve and calculations
     return list.sort((a, b) => new Date(`${a.date}T${a.time || '00:00'}`).getTime() - new Date(`${b.date}T${b.time || '00:00'}`).getTime());
-  }, [trades, timeframe, marketFilter, filterBySelectedDate, selectedDate]);
+  }, [trades, since, today, marketFilter, filterBySelectedDate, selectedDate]);
 
   // 2. Centralized Performance Intelligence Report
   const intelligenceReport = useMemo(() => {
-    return generateIntelligenceReport(filteredTrades, settings, performanceMode);
-  }, [filteredTrades, settings, performanceMode]);
+    return generateIntelligenceReport(filteredTrades, settings, performanceMode, chartOpening(trades, settings, since));
+  }, [filteredTrades, settings, performanceMode, trades, since]);
 
   // 3. Trade History Table Filtering & Pagination
   const visibleTableTrades = useMemo(() => {

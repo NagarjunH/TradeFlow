@@ -8,7 +8,7 @@ import { tradesApi } from './lib/api/tradesApi';
 import { dailyApi } from './lib/api/dailyApi';
 import { settingsApi } from './lib/api/settingsApi';
 import { defaultSettings, type Trade, type DayRecord, type AppSettings } from './db/db';
-import { getDayStatus, calculatePerformance, generateEquityCurve } from './utils/TradingEngine';
+import { getDayStatus } from './utils/TradingEngine';
 
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
@@ -19,7 +19,6 @@ import { DashboardView } from './components/DashboardView';
 // ─── Code-Split Secondary Views & Modals (loaded on-demand) ─────────────────
 const JournalView = lazy(() => import('./components/JournalView').then((m) => ({ default: m.JournalView })));
 const NHCycleView = lazy(() => import('./components/NHCycleView').then((m) => ({ default: m.NHCycleView })));
-const EquityChart = lazy(() => import('./components/EquityChart').then((m) => ({ default: m.EquityChart })));
 const AnalyticsView = lazy(() => import('./components/AnalyticsView').then((m) => ({ default: m.AnalyticsView })));
 const NotesView = lazy(() => import('./components/NotesView').then((m) => ({ default: m.NotesView })));
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
@@ -277,9 +276,7 @@ function AppInner() {
   }, []);
 
   // Performance computations (Memoized to prevent CPU lag on every render)
-  const perf = useMemo(() => calculatePerformance(trades, settings), [trades, settings]);
   const dayStatus = useMemo(() => getDayStatus(systemDate, trades, settings), [systemDate, trades, settings]);
-  const equityPoints = useMemo(() => generateEquityCurve(trades, settings), [trades, settings]);
   const isDayClosedToday = useMemo(() => days.some((d) => d.date === systemDate && d.isDayClosed), [days, systemDate]);
 
   return (
@@ -394,13 +391,6 @@ function AppInner() {
                   settings={settings}
                   selectedDate={systemDate}
                 />
-                <div className="bg-[#FAF6EE] dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl p-5 shadow-2xs transition-colors">
-                  <EquityChart
-                    points={equityPoints}
-                    perf={perf}
-                    currency={settings.currency}
-                  />
-                </div>
               </div>
             )}
 

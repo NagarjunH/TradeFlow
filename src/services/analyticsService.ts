@@ -1,3 +1,4 @@
+import { buildTradingCurve, chartOpening, type EquityCurvePoint } from '../utils/TradingEngine.ts';
 // ============================================================================
 // TradeFlow — Trading Performance Intelligence Service (Central Calculation Engine)
 // Single Source of Truth for Dashboard, Analytics (5 Tabs), Journal & Reports
@@ -132,7 +133,7 @@ export interface FullIntelligenceReport {
     worstWeekday: WeekdayMetric | null;
   };
   execution: ExecutionIntelligence;
-  equityCurve: EquityPoint[];
+  equityCurve: EquityCurvePoint[];
   activeTrades: Trade[];
 }
 
@@ -561,9 +562,10 @@ export function generateEquityCurve(
 export function generateIntelligenceReport(
   allTrades: Trade[],
   settings: AppSettings,
-  mode: PerformanceMode = 'ACTUAL'
+  mode: PerformanceMode = 'ACTUAL',
+  opening = chartOpening(allTrades, settings)
 ): FullIntelligenceReport {
-  const initialCapital = settings?.initialCapital > 0 ? settings.initialCapital : 1000;
+  const initialCapital = mode === 'STRATEGY' ? (settings.initialCapital > 0 ? settings.initialCapital : 1000) : opening;
   const currentBalance = settings?.currentBalance != null ? settings.currentBalance : initialCapital;
 
   // Filter dataset according to selected Performance Mode
@@ -578,7 +580,7 @@ export function generateIntelligenceReport(
   const direction = calculateDirectionAnalysis(activeTrades);
   const time = calculateTimeAnalysis(activeTrades);
   const execution = calculateExecutionAnalysis(allTrades);
-  const equityCurve = generateEquityCurve(activeTrades, initialCapital);
+  const equityCurve = buildTradingCurve(activeTrades, initialCapital, isExecutionMistake);
 
   return {
     mode,
