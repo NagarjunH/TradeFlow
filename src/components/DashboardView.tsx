@@ -1,3 +1,4 @@
+import { netInvested } from '../utils/funding';
 import { averageHoldingTime } from '../utils/vantageParser';
 import React, { useState, useMemo } from 'react';
 import { 
@@ -129,6 +130,12 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
 
   const currSymbol = settings.currency === 'USD' ? '$' : '₹';
   const initialCapital = settings.initialCapital > 0 ? settings.initialCapital : 1000;
+  const funding = settings.funding;
+  const formatMoney = new Intl.NumberFormat('en-US', { style: 'currency', currency: settings.currency }).format;
+  const editBaseline = () => {
+    setStartedInput(String(initialCapital));
+    setIsEditStartedOpen(true);
+  };
   const perf = useMemo(() => calculatePerformance(trades, settings), [trades, settings]);
 
   // Hard cap of 5 trades per day max ("Max 5 karo not more than that")
@@ -376,8 +383,8 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
 
   // Equity Curve Header Stats & Badges
   const equityCurveStats = useMemo(() => {
-    const currentEquity = perf.currentBalance;
-    const netReturn = perf.netPnl;
+    const netReturn = filteredTradesForCurve.reduce((sum, trade) => sum + (Number(trade.pnl) || 0), 0);
+    const currentEquity = initialCapital + netReturn;
     const netReturnPct = initialCapital > 0 ? (netReturn / initialCapital) * 100 : 0;
     
     const mTrades = trades.filter(t => t.date && t.date.startsWith(currentMonthStr));
@@ -386,7 +393,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
 
     let peakEquity = initialCapital;
     let runningEquity = initialCapital;
-    for (const t of [...trades].sort((a,b) => (a.date + a.time).localeCompare(b.date + b.time))) {
+    for (const t of filteredTradesForCurve) {
       runningEquity += (t.pnl || 0);
       if (runningEquity > peakEquity) peakEquity = runningEquity;
     }
@@ -400,7 +407,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       highestEquity: peakEquity,
       totalTrades: filteredTradesForCurve.length,
     };
-  }, [initialCapital, perf.currentBalance, perf.netPnl, trades, currentMonthStr, filteredTradesForCurve.length]);
+  }, [initialCapital, trades, currentMonthStr, filteredTradesForCurve]);
 
   // Quick stats values
   const quickStats = useMemo(() => {
@@ -948,54 +955,51 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               {perf.netPnl >= 0 ? '↑ +' : '↓ -'}{currSymbol}{Math.abs(perf.netPnl).toFixed(2)}
             </span>
             <span className="text-[10px] text-[#786F66] dark:text-[#94A3B8]">
-              Live Equity
+              Trading P&amp;L
             </span>
           </div>
         </div>
 
-        {/* Card 2: STARTED BALANCE (Manual Capital) */}
-        <div className="bg-[#FAF6EE] dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl p-4 sm:p-4.5 shadow-2xs hover:shadow-md hover:border-[#DB9F35]/40 dark:hover:border-[#DB9F35]/30 transition-all duration-200 flex flex-col justify-between min-h-[128px] sm:min-h-[136px] group">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-[#786F66] dark:text-[#94A3B8] uppercase tracking-wider truncate">
-              STARTED BALANCE
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setStartedInput(String(initialCapital));
-                setIsEditStartedOpen(true);
-              }}
-              className="w-8 h-8 rounded-xl bg-[#FAF2E6] dark:bg-[#1C2331] text-[#DB9F35] hover:bg-[#DB9F35] hover:text-white flex items-center justify-center shadow-2xs transition-all cursor-pointer shrink-0"
-              title="Click to manually update Started Balance"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
+        {/* Funding is independent of the chart baseline and closed-trade P&L. */}
+        <section className="bg-[#FAF6EE] dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl p-4 shadow-2xs flex flex-col justify-between gap-2 min-w-0">
+          <div className="flex items-center justify-between gap-1">
+            <h3 className="text-[11px] font-bold text-[#786F66] dark:text-[#94A3B8] uppercase tracking-wide">
+              {funding ? 'Net invested' : 'Starting balance'}
+            </h3>
+            {!funding && (
+              <button type="button" onClick={editBaseline} aria-label="Edit starting balance"
+                className="p-1.5 rounded-lg text-[#DB9F35] hover:bg-amber-500/10">
+                <Pencil className="size-3.5" />
+              </button>
+            )}
           </div>
-          <div className="my-2">
-            <div className="text-xl sm:text-2xl font-black font-mono text-[#1F1A16] dark:text-[#F0F4F8] tracking-tight truncate leading-tight" title={`${currSymbol}${initialCapital.toFixed(2)}`}>
-              {currSymbol}{initialCapital.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
+          <div className="text-xl sm:text-2xl font-black font-mono tracking-tight leading-tight break-words">
+            {formatMoney(funding ? netInvested(funding) : initialCapital)}
           </div>
-          <div className="flex items-center justify-between text-[11px] font-mono pt-1.5 border-t border-[#E7E0D6]/60 dark:border-[#242D3D]/80">
-            <span className="text-[10px] text-[#786F66] dark:text-[#94A3B8]">Base Capital</span>
-            <button
-              type="button"
-              onClick={() => {
-                setStartedInput(String(initialCapital));
-                setIsEditStartedOpen(true);
-              }}
-              className="font-bold text-[#DB9F35] hover:underline cursor-pointer text-[10px]"
-            >
-              Edit
-            </button>
-          </div>
-        </div>
+          {funding ? (
+            <dl className="border-t border-[#E7E0D6] dark:border-[#242D3D] pt-1.5 text-[11px] space-y-1">
+              <div className="flex flex-wrap justify-between gap-1">
+                <dt>Deposits</dt><dd className="font-mono">{formatMoney(funding.depositCents / 100)}</dd>
+              </div>
+              <div className="flex flex-wrap justify-between gap-1">
+                <dt>Withdrawals</dt><dd className="font-mono">{formatMoney(funding.withdrawalCents / 100)}</dd>
+              </div>
+              <div className="text-[10px] text-[#786F66] dark:text-[#94A3B8]">
+                <dt className="sr-only">Vantage funding period</dt>
+                <dd title={'Synced ' + new Date(funding.syncedAt).toLocaleString()}>{funding.from} – {funding.to}</dd>
+              </div>
+            </dl>
+          ) : (
+            <p className="text-[11px] text-[#786F66] dark:text-[#94A3B8]">Manual baseline · No funding synced</p>
+          )}
+        </section>
+
 
         {/* Card 3: NET P&L */}
         <div className="bg-[#FAF6EE] dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl p-4 sm:p-4.5 shadow-2xs hover:shadow-md hover:border-[#DB9F35]/40 dark:hover:border-[#DB9F35]/30 transition-all duration-200 flex flex-col justify-between min-h-[128px] sm:min-h-[136px]">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold text-[#786F66] dark:text-[#94A3B8] uppercase tracking-wider truncate">
-              NET P&amp;L
+              TRADING P&amp;L
             </span>
             <div className="w-8 h-8 rounded-xl bg-[#FAF2E6] dark:bg-[#1C2331] text-[#DB9F35] flex items-center justify-center shadow-2xs shrink-0">
               <BarChart2 className="w-4 h-4" />
@@ -1118,7 +1122,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                 </span>
               </div>
               <p className="text-xs text-[#786F66] dark:text-[#94A3B8] mt-0.5">
-                Closed trades in the selected period
+                Starting balance plus closed-trade P&amp;L for this period. Funding excluded.
               </p>
             </div>
           </div>
@@ -1130,7 +1134,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                 {currSymbol}{equityCurveStats.currentEquity.toFixed(2)}
               </div>
               <div className="text-[11px] font-semibold text-[#786F66] dark:text-[#94A3B8] mt-0.5">
-                Current Equity
+                Strategy equity
               </div>
             </div>
 
@@ -1509,7 +1513,9 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-4 h-0.5 border-b-2 border-dashed border-[#786F66] dark:border-[#94A3B8]" />
-              <span className="text-[11px]">Starting Balance ({currSymbol}{initialCapital.toFixed(2)})</span>
+              <button type="button" className="text-[11px] hover:underline" onClick={editBaseline}>
+                Edit chart baseline ({formatMoney(initialCapital)})
+              </button>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-xs bg-[#10B981]/25 border border-[#10B981]" />
@@ -2380,7 +2386,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
         </div>
       </footer>
 
-      {/* Quick Edit Started Balance Modal */}
+      {/* Quick Edit Starting Balance Modal */}
       {isEditStartedOpen && (
         <div 
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-fade-in"
@@ -2396,7 +2402,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                   <Landmark className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-[#1F1A16] dark:text-[#F0F4F8]">Update Started Balance</h3>
+                  <h3 className="text-sm font-bold text-[#1F1A16] dark:text-[#F0F4F8]">Update Starting Balance</h3>
                   <p className="text-[10px] text-[#786F66] dark:text-[#94A3B8]">Manual starting capital</p>
                 </div>
               </div>
@@ -2431,7 +2437,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
             >
               <div className="space-y-1.5">
                 <label className="text-[11px] font-semibold text-[#786F66] dark:text-[#94A3B8] uppercase block">
-                  Started Balance ({currSymbol})
+                  Starting Balance ({currSymbol})
                 </label>
                 <div className="relative">
                   <span className="absolute left-3 top-2.5 font-mono text-sm text-[#786F66]">{currSymbol}</span>
@@ -2446,7 +2452,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                   />
                 </div>
                 <p className="text-[10px] text-[#786F66] dark:text-[#94A3B8]">
-                  This is your manual baseline deposit / starting capital.
+                  Used for strategy charts, risk and returns. Changing this does not change Vantage funding or trading P&amp;L.
                 </p>
               </div>
 

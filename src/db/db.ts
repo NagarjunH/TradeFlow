@@ -1,3 +1,4 @@
+import type { FundingSnapshot } from '../utils/funding';
 import Dexie, { type Table } from 'dexie';
 
 export type ExitType = 'TARGET' | 'STOP_LOSS' | 'MANUAL_EXIT' | 'BREAKEVEN';
@@ -73,6 +74,8 @@ export interface DayRecord {
 export interface AppSettings {
   id: string; // 'settings'
   initialCapital: number;
+  funding?: FundingSnapshot;
+  brokerBalanceAt?: string;
   currentBalance: number;
   currency: 'USD' | 'INR';
   defaultPair: string;

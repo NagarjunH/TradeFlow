@@ -1,3 +1,4 @@
+import { readFunding } from '../../utils/funding';
 // ============================================================
 // TradeFlow — Supabase Settings API
 // ============================================================
@@ -24,18 +25,28 @@ export const settingsApi = {
         supabase.from('user_settings').select('*').eq('user_id', userId).single(),
       ])) as [any, any]; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-      if (settingsRes.error || !settingsRes.data) return await this.getLocal();
       if (profileRes.error || !profileRes.data) return await this.getLocal();
 
       const s = settingsRes.data;
       const p = profileRes.data;
 
       const cached = await db.settings.get("settings");
-      const mapped: AppSettings = {
-        id: 'settings',
-        initialCapital: Number(p.initial_capital),
+      const balances = {
+        funding: readFunding(p.vantage_funding, p.base_currency),
+        brokerBalanceAt: p.vantage_balance_at ?? undefined,
         currentBalance: Number(p.current_balance),
-        currency: p.base_currency as 'USD' | 'INR',
+        initialCapital: Number(p.initial_capital),
+        currency: p.base_currency as AppSettings["currency"],
+      };
+      if (settingsRes.error || !s) {
+        if (settingsRes.error) console.warn('Using cached preferences', settingsRes.error.message);
+        const snapshot = { ...(cached ?? defaultSettings), ...balances };
+        await db.settings.put(snapshot);
+        return snapshot;
+      }
+      const mapped: AppSettings = {
+        ...balances,
+        id: 'settings',
         defaultPair: s.default_pair,
         defaultLot: Number(s.default_lot),
         riskPerTradePercent: Number(s.risk_per_trade),

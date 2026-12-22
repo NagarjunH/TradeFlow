@@ -198,7 +198,7 @@
       <div class="switch-wrap" style="margin-bottom:12px; padding-top:8px; border-top:1px solid #1e293b;">
         <div>
           <div class="text-xs" style="font-weight:700;">Auto-Sync Account Balance</div>
-          <div class="text-muted">Updates Current &amp; Started Balance automatically</div>
+          <div class="text-muted">Updates live balance and funding totals</div>
         </div>
         <input id="autoBalanceSyncToggle" type="checkbox" class="toggle" checked />
       </div>
@@ -222,10 +222,11 @@
       </div>
 
       <div style="font-size:10px; color:#94a3b8; line-height:1.4; margin-bottom:10px; background:#0b1120; padding:6px 10px; border-radius:8px; border:1px solid #1e293b;">
-        ℹ <b>Started Balance</b> is updated manually by you in TradeFlow. The extension only syncs your live <b>Current Balance</b>.
+        <div id="fundingTotals" style="white-space:pre-line;color:#e2e8f0;font-variant-numeric:tabular-nums"></div>
+        Open Funding History with <b>All Types</b> and search the full account period. Only the displayed range syncs.
       </div>
 
-      <button id="syncBalanceBtn" class="btn btn-secondary">💰 Sync Live Balance Now</button>
+      <button id="syncBalanceBtn" class="btn btn-secondary">💰 Sync Balance &amp; Funding</button>
       <div id="balanceMsg" class="status-msg"></div>
     </div>
 

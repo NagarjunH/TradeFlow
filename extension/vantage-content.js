@@ -12,6 +12,7 @@
   window.__tradeflowVantageLoaded = true;
 
   let lastSentFingerprint = '';
+  let lastUser;
   let lastBalanceKey = '';
   let syncTimer = null;
   let isSyncInFlight = false;
@@ -225,51 +226,44 @@
     return { val, currency };
   }
 
-  /** Scrape Deposit / Withdrawal rows when Funding History tab is open */
-  function scrapeFundingHistoryNet() {
-    const bodyText = document.body?.innerText || '';
-    // Only calculate funding net when deposit/withdrawal rows are visibly rendered
-    const rows = Array.from(
-      document.querySelectorAll('tbody tr, [role="row"], [class*="table-row"], [class*="TableRow"], [class*="row"]')
-    );
+  // One Vantage summary already includes every page in the selected range.
+  // Visible rows can be virtualized, nested or repeated. Never sum them.
+  function scrapeFundingHistory() {
+    const text = (document.body?.innerText || '').replace(/\s+/g, ' ').replace(/−/g, '-');
+    if (!/\bFunding History\b/i.test(text)) return null;
+    const summaries = [...text.matchAll(/\bDeposits?\s*:\s*([+$₹\s]*)(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})\s*Withdraw(?:als?)?\s*:\s*([-$₹\s]*)(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?![\d.,])/gi)];
+    if (summaries.length !== 1) return null;
+    const [summary] = summaries;
+    const controls = text.slice(Math.max(0, summary.index - 250), summary.index);
+    const inputs = Array.from(document.querySelectorAll('input')).filter(input => input.getClientRects().length);
+    if (!/\bAll Types\b/i.test(controls) && !inputs.some(input => /^All Types$/i.test(input.value))) return null;
 
-    let totalDeposited = 0;
-    let totalWithdrawn = 0;
-    let rowCount = 0;
+    // Some terminals render the range as input values instead of visible text.
+    const values = inputs
+      .filter(input => /^\d{2}\/\d{2}\/\d{4}/.test(input.value))
+      .map(input => input.value);
+    const datePattern = /\d{2}\/\d{2}\/\d{4}/g;
+    const dates = controls.match(datePattern) ?? values.join(' ').match(datePattern);
+    if (dates?.length !== 2) return null;
+    const [from, to] = dates.map(value => value.split('/').reverse().join('-'));
+    if (from > to || [from, to].some(d => !Number.isFinite(Date.parse(d)) || new Date(d).toISOString().slice(0, 10) !== d)) return null;
 
-    for (const el of rows) {
-      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!txt || txt.length > 260) continue;
-      if (!/\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}/.test(txt)) continue;
+    const cents = (whole, fraction) => Number(whole.replaceAll(',', '') + fraction);
+    const depositCents = cents(summary[2], summary[3]);
+    const withdrawalCents = cents(summary[5], summary[6]);
+    if (![depositCents, withdrawalCents].every(Number.isSafeInteger)) return null;
+    const symbols = summary[1] + summary[4];
+    if (symbols.includes('₹') && symbols.includes('$')) return null;
+    const codes = new Set(text.slice(summary.index + summary[0].length).match(/\b(?:USD|INR|EUR|GBP|AUD|CAD|SGD)\b/g) ?? []);
+    if (symbols.includes('₹')) codes.add('INR');
+    if (symbols.includes('$')) codes.add('USD');
+    if (codes.size > 1) return null;
+    const currency = [...codes][0] ?? null;
+    return { from, to, depositCents, withdrawalCents, currency };
+  }
 
-      const isDeposit = /\b(deposit|transfer\s*in|top\s*up|credit\s*in)\b/i.test(txt);
-      const isWithdraw = /\b(withdraw|withdrawal|transfer\s*out)\b/i.test(txt);
-      if (!isDeposit && !isWithdraw) continue;
-
-      const amtMatches = txt.match(/([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})/g);
-      if (!amtMatches || amtMatches.length === 0) continue;
-      const amt = Math.abs(parseFloat(amtMatches[0].replace(/,/g, '')));
-      if (!amt || isNaN(amt)) continue;
-
-      if (isDeposit) totalDeposited += amt;
-      else if (isWithdraw) totalWithdrawn += amt;
-      rowCount++;
-    }
-
-    // Fallback check when body indicates Funding History with explicit single row text
-    if (rowCount === 0 && /Funding History/i.test(bodyText)) {
-      return null;
-    }
-
-    if (rowCount === 0) return null;
-    const netFunded = Number((totalDeposited - totalWithdrawn).toFixed(2));
-    return {
-      totalDeposited: Number(totalDeposited.toFixed(2)),
-      totalWithdrawn: Number(totalWithdrawn.toFixed(2)),
-      // When account has been fully withdrawn, preserve totalDeposited as Started Capital
-      netFunded: netFunded > 0 ? netFunded : Number(totalDeposited.toFixed(2)),
-      rowCount,
-    };
+  function balanceKey(account) {
+    return JSON.stringify([account.currentBalance, account.currency, account.funding]);
   }
 
   /** Query elements including open Shadow DOM roots */
@@ -324,7 +318,7 @@
       for (const n of neighbors) {
         if (!n) continue;
         const nTxt = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
-        if (!nTxt || nTxt.length > 85 || !/\d/.test(nTxt)) continue;
+        if (!nTxt || nTxt.length > 85 || !/\d/.test(nTxt) || /\b(?:deposit|withdraw)/i.test(nTxt)) continue;
         if (
           (n === el.parentElement || n === el.parentElement?.parentElement) &&
           /\b(equity|margin|leverage|credit|account\s*#)\b/i.test(nTxt)
@@ -396,8 +390,10 @@
       }
     }
 
+    const funding = scrapeFundingHistory();
     // Strategy 3: Top-bar account pill fallback (e.g. "Live | USD 0.00" or "$0.00" inside top 110px bar)
-    for (const el of candidates) {
+    const fundingVisible = funding || /\bWithdraw(?:als?)?\s*:/i.test(fullText);
+    for (const el of fundingVisible ? [] : candidates) {
       try {
         if (el.children && el.children.length > 3) continue;
         const rect = el.getBoundingClientRect();
@@ -432,7 +428,7 @@
       if (!isNaN(parsed) && isFinite(parsed)) visibleNetPnl = parsed;
     }
 
-    const funding = scrapeFundingHistoryNet();
+
 
     // Helpful header/footer diagnostic only when balance still wasn't found
     let debugTopText = null;
@@ -463,8 +459,8 @@
       equity,
       currency,
       visibleNetPnl,
-      fundingNet: funding?.netFunded ?? null,
-      fundingRowCount: funding?.rowCount ?? 0,
+      funding,
+      fundingNet: funding ? (funding.depositCents - funding.withdrawalCents) / 100 : null,
       debugTopText,
       scrapedAt: new Date().toISOString(),
     };
@@ -504,41 +500,38 @@
     }, 3800);
   }
 
-  async function syncBalanceOnly(force = false, options = {}) {
-    const account = scrapeVantageAccountBalance();
+  async function syncBalanceOnly(force = false, account = scrapeVantageAccountBalance()) {
     if (account.currentBalance == null && account.fundingNet == null) {
       return { ok: false, note: 'Live Vantage Balance not visible on page yet.', account };
     }
-    const balKey = `${account.currentBalance ?? 'none'}|${account.fundingNet ?? 'none'}`;
+    const balKey = balanceKey(account);
     if (!force && balKey === lastBalanceKey) {
       return { ok: true, skipped: true, account };
     }
     const res = await chrome.runtime.sendMessage({
       type: 'SYNC_ACCOUNT_BALANCE',
       account,
-      ...options,
     });
-    if (res?.ok) {
-      lastBalanceKey = balKey;
-    }
+    if (!res?.ok) throw new Error(res?.error || 'Account sync failed');
+    lastBalanceKey = balKey;
     return { ...res, account };
   }
 
-  async function runSync(force = false, captureScreenshot = false) {
+  async function runSync(force = false, captureScreenshot = false, syncBalances = true) {
     if (isSyncInFlight) return { ok: false, error: 'Sync already in progress' };
 
     const trades = scrapeVantagePositionHistory();
     const account = scrapeVantageAccountBalance();
     if (trades.length === 0) {
       if (account.currentBalance != null || account.fundingNet != null) {
-        await syncBalanceOnly(force).catch(() => {});
+        if (syncBalances) await syncBalanceOnly(force, account);
       }
       return { ok: true, insertedCount: 0, skippedCount: 0, totalSeen: 0, account, note: 'No Position History rows visible yet.' };
     }
 
     const fingerprint = trades.map((t) => t.brokerTicketId).join('|');
     if (!force && fingerprint === lastSentFingerprint) {
-      await syncBalanceOnly(false).catch(() => {});
+      if (syncBalances) await syncBalanceOnly(false, account);
       return { ok: true, insertedCount: 0, skippedCount: trades.length, totalSeen: trades.length, account };
     }
 
@@ -552,7 +545,7 @@
       });
       if (response?.ok) {
         lastSentFingerprint = fingerprint;
-        lastBalanceKey = `${account.currentBalance ?? 'none'}|${account.fundingNet ?? 'none'}`;
+        if (response.accountSync) lastBalanceKey = balanceKey(account);
         if (response.insertedCount > 0) {
           showSyncToast(response.insertedCount, Boolean(response.screenshotAttached));
         }
@@ -563,36 +556,36 @@
     }
   }
 
-  // Schedule auto-sync when DOM updates in Position History
+  async function autoSync() {
+    const { autoSync: syncTrades, autoBalanceSync, session } = await chrome.storage.local.get([
+      'autoSync', 'autoBalanceSync', 'session',
+    ]);
+    if (!session?.access_token) return;
+    if (session.user.id !== lastUser) {
+      lastUser = session.user.id;
+      lastBalanceKey = '';
+      lastSentFingerprint = '';
+    }
+    if (syncTrades !== false) await runSync(false, false, autoBalanceSync !== false);
+    else if (autoBalanceSync !== false) await syncBalanceOnly();
+  }
+
   function scheduleAutoSync() {
     clearTimeout(syncTimer);
-    syncTimer = setTimeout(async () => {
-      try {
-        const state = await chrome.storage.local.get(['autoSync', 'session']);
-        if (state.autoSync !== false && state.session?.access_token) {
-          await runSync(false);
-        }
-      } catch (error) { console.warn('[TradeFlow] Change-triggered sync failed', error); }
+    syncTimer = setTimeout(() => {
+      autoSync().catch(error => console.warn('[TradeFlow] Funding or trade sync failed', error));
     }, 2200);
   }
 
-  const observer = new MutationObserver(() => {
-    scheduleAutoSync();
-  });
-
+  const observer = new MutationObserver(scheduleAutoSync);
   if (document.body) {
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+    scheduleAutoSync();
   }
-
-  // Periodic background poll while Vantage Web-Trade tab is open
-  const pollTimer = setInterval(async () => {
-    try {
-      const state = await chrome.storage.local.get(['autoSync', 'session']);
-      if (state.autoSync !== false && state.session?.access_token) {
-        await runSync(false);
-      }
-    } catch (error) { console.warn('[TradeFlow] Scheduled sync failed', error); }
+  const pollTimer = setInterval(() => {
+    autoSync().catch(error => console.warn('[TradeFlow] Scheduled sync failed', error));
   }, 15000);
+
 
   // Listen to manual triggers from Popup (multi-frame safe for iframe-hosted terminals)
   const isChildFrame = window.top !== window.self;
@@ -627,10 +620,7 @@
       if (isChildFrame && !hasBal) return false;
 
       const exec = () =>
-        syncBalanceOnly(true, {
-          forceUpdateStarted: true,
-          customStartedBalance: msg.customStartedBalance ?? null,
-        })
+        syncBalanceOnly(true)
           .then((res) => sendResponse(res))
           .catch((err) => sendResponse({ ok: false, error: err.message }));
 

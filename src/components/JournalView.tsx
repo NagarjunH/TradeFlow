@@ -1,3 +1,4 @@
+import { netInvested } from '../utils/funding';
 import { getLocalDateIso } from '../utils/localDate';
 import React, { useState, useEffect } from 'react';
 import { 
@@ -157,6 +158,11 @@ export const JournalView: React.FC<JournalViewProps> = ({
   onOpenVantageSync,
 }) => {
   const currSymbol = settings?.currency === 'USD' ? '$' : '₹';
+
+  const baseline = settings.initialCapital > 0 ? settings.initialCapital : 1000;
+  const accountBalance = hasVerifiedBrokerBalance(settings, trades.length, baseline)
+    ? settings.currentBalance
+    : trades.reduce((sum, trade) => sum + (Number(trade.pnl) || 0), baseline);
 
   // Filter States
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -674,7 +680,10 @@ export const JournalView: React.FC<JournalViewProps> = ({
                 </span>
               )}
               <span className="text-[10px] px-2 py-0.5 rounded-md bg-[#F2ECE0] dark:bg-[#1C2331] text-[#1F1A16] dark:text-[#CBD5E1] font-mono font-semibold border border-[#E7E0D6] dark:border-[#242D3D]">
-                Started: {currSymbol}{(settings?.initialCapital > 0 ? settings.initialCapital : 1000).toFixed(2)} → Current: {currSymbol}{(hasVerifiedBrokerBalance(settings, dbMappedTrades.length, settings?.initialCapital > 0 ? settings.initialCapital : 1000) ? settings.currentBalance : (settings?.initialCapital > 0 ? settings.initialCapital : 1000) + dbMappedTrades.reduce((s, r) => s + r.pnlNum, 0)).toFixed(2)}
+                {settings.funding ? (
+                  <>Net invested: {currSymbol}{netInvested(settings.funding).toFixed(2)} ({settings.funding.from} – {settings.funding.to})</>
+                ) : <>Starting balance: {currSymbol}{baseline.toFixed(2)}</>}
+                {' · '}Current: {currSymbol}{accountBalance.toFixed(2)}
               </span>
             </div>
             <p className="text-xs text-[#786F66] dark:text-[#94A3B8] font-medium tracking-tight mt-0.5">

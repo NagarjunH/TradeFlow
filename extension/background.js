@@ -473,11 +473,11 @@ async function runTradeSync(incomingTrades, senderTab = null, options = {}) {
     lastTradesPreview: incomingTrades.slice(0, 5),
   });
 
-  // Auto-sync live Vantage balance & started capital alongside trades
+  // Auto-sync live Vantage balance and funding alongside trades
   let accountSync = null;
   if (prev.autoBalanceSync !== false && options.account && (options.account.currentBalance != null || options.account.fundingNet != null)) {
     accountSync = await syncAccountBalanceToSupabase(options.account, {
-      silentNotify: toInsert.length > 0, // already notifying below if new trades inserted
+      silentNotify: true,
     }).catch((e) => {
       console.warn('[TradeFlow Bridge] Account balance sync warning:', e?.message || e);
       return null;
@@ -486,7 +486,7 @@ async function runTradeSync(incomingTrades, senderTab = null, options = {}) {
 
   // Notify TradeFlow tabs if open
   if (toInsert.length > 0 || accountSync) {
-    notifyTradeFlowTabs(toInsert.length, Boolean(accountSync));
+    notifyTradeFlowTabs(toInsert.length, accountSync?.currentBalance != null);
   }
 
   return {
@@ -498,7 +498,8 @@ async function runTradeSync(incomingTrades, senderTab = null, options = {}) {
   };
 }
 
-/** Sync live Vantage Current Balance & Started Balance (initial_capital) to Supabase profiles */
+/** Only the visible broker balance can update current_balance. A funding
+ * summary is a replacement snapshot, never an adjustment to either balance. */
 async function syncAccountBalanceToSupabase(accountInfo, options = {}) {
   const session = await ensureValidSession();
   const userId = session.user.id;
@@ -507,83 +508,70 @@ async function syncAccountBalanceToSupabase(accountInfo, options = {}) {
     Authorization: `Bearer ${session.access_token}`,
     'Content-Type': 'application/json',
   };
+  const profiles = `${SUPABASE_URL}/rest/v1/profiles`;
+  const url = `${profiles}?id=eq.${encodeURIComponent(userId)}`;
 
-  // Ensure profile exists
-  await fetch(`${SUPABASE_URL}/rest/v1/profiles`, {
-    method: 'POST',
-    headers: {
-      ...headers,
-      Prefer: 'resolution=ignore-duplicates',
-    },
-    body: JSON.stringify({
-      id: userId,
-      name: session.user?.user_metadata?.name || 'TradeFlow Trader',
-      base_currency: accountInfo?.currency === 'INR' ? 'INR' : 'USD',
-      initial_capital: 1000,
-      current_balance: 1000,
-    }),
-  }).catch(() => {});
+  return navigator.locks.request('tradeflow-account-' + userId, async () => {
+    const response = await fetchWithRetry(url, { headers });
+    if (!response.ok) throw new Error('Profile read failed: ' + response.status);
+    const [profile] = await response.json();
+    if (!profile) throw new Error('TradeFlow profile not found. Sign in to the app first.');
 
-  // Read existing profile current_balance
-  const [profRes] = await Promise.all([
-    fetchWithRetry(`${SUPABASE_URL}/rest/v1/profiles?select=initial_capital,current_balance,base_currency&id=eq.${encodeURIComponent(userId)}`, { headers }),
-  ]);
-
-  const profRows = profRes.ok ? await profRes.json() : [];
-  const profile = Array.isArray(profRows) && profRows.length > 0 ? profRows[0] : {};
-
-  const existingCurrent =
-    profile.current_balance != null && isFinite(Number(profile.current_balance))
-      ? Number(profile.current_balance)
-      : 1000;
-
-  const liveBalance =
-    accountInfo?.currentBalance != null && isFinite(Number(accountInfo.currentBalance))
-      ? Number(Number(accountInfo.currentBalance).toFixed(2))
-      : existingCurrent;
-
-  const patchPayload = {
-    current_balance: liveBalance,
-  };
-  if (accountInfo?.currency === 'USD' || accountInfo?.currency === 'INR') {
-    patchPayload.base_currency = accountInfo.currency;
-  }
-
-  const changed = Math.abs(existingCurrent - liveBalance) > 0.009;
-
-  if (changed || options.forceUpdate || options.forceUpdateStarted) {
-    const patchRes = await fetch(
-      `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`,
-      {
-        method: 'PATCH',
-        headers: {
-          ...headers,
-          Prefer: 'return=minimal',
-        },
-        body: JSON.stringify(patchPayload),
+    const patch = {};
+    const currency = accountInfo.currency || profile.base_currency;
+    const live = accountInfo.currentBalance;
+    if (Number.isFinite(live) && live >= 0) {
+      if (Object.hasOwn(profile, "vantage_balance_at") && (!profile.vantage_balance_at || live !== Number(profile.current_balance))) {
+        patch.vantage_balance_at = new Date().toISOString();
       }
-    );
-    if (!patchRes.ok) {
-      const errText = await patchRes.text();
-      throw new Error(`Failed to update balance: ${patchRes.status} ${errText}`);
+      if (live !== Number(profile.current_balance)) patch.current_balance = live;
+      if (currency !== profile.base_currency && ['USD', 'INR'].includes(currency)) {
+        patch.base_currency = currency;
+      }
     }
-  }
+    // Older installations can still sync their live balance before the migration.
+    const needsMigration = Boolean(accountInfo.funding && !Object.hasOwn(profile, 'vantage_funding'));
+    const summary = needsMigration ? null : accountInfo.funding;
+    const saved = profile.vantage_funding;
+    let funding = saved?.currency === currency ? saved : null;
+    if (summary) {
+      const { depositCents, withdrawalCents, from, to } = summary;
+      if (![depositCents, withdrawalCents].every(n => Number.isSafeInteger(n) && n >= 0) ||
+          ![from, to].every(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d))) || from > to) {
+        throw new Error('Invalid funding totals or date range.');
+      }
+      if ((summary.currency && summary.currency !== currency) || !['USD', 'INR'].includes(currency) ||
+          (currency !== profile.base_currency && !patch.base_currency)) {
+        throw new Error('Funding and account currencies differ. Check the selected account.');
+      }
+      if (!funding || funding.from !== from || funding.to !== to ||
+          funding.depositCents !== depositCents || funding.withdrawalCents !== withdrawalCents) {
+        funding = { depositCents, withdrawalCents, from, to, currency, syncedAt: new Date().toISOString() };
+        patch.vantage_funding = funding;
+      }
+    }
+    const changed = Object.keys(patch).length > 0;
+    if (changed) {
+      const result = await fetch(url, {
+        method: 'PATCH', headers: { ...headers, Prefer: 'return=representation' },
+        body: JSON.stringify(patch),
+      });
+      if (!result.ok || (await result.json()).length !== 1) {
+        throw new Error('Could not save the Vantage account snapshot: ' + result.status);
+      }
+    }
 
-  const accountSync = {
-    currentBalance: liveBalance,
-    equity: accountInfo?.equity ?? null,
-    startedBalance: profile.initial_capital ?? null,
-    currency: accountInfo?.currency || profile.base_currency || 'USD',
-    syncedAt: new Date().toISOString(),
-  };
-
-  await chrome.storage.local.set({ lastAccountSync: accountSync });
-
-  if ((changed || options.forceUpdate || options.forceUpdateStarted) && !options.silentNotify) {
-    notifyTradeFlowTabs(1, true);
-  }
-
-  return accountSync;
+    const accountSync = {
+      userId, funding, currency, needsMigration,
+      currentBalance: Number.isFinite(live) ? live : null,
+      equity: accountInfo.equity ?? null,
+      syncedAt: new Date().toISOString(),
+    };
+    await chrome.storage.local.set({ lastAccountSync: accountSync });
+    if (changed && (!options.silentNotify || needsMigration)) notifyTradeFlowTabs(0, Number.isFinite(live));
+    if (needsMigration) throw new Error('Apply the TradeFlow vantage_funding migration before syncing funding.');
+    return accountSync;
+  });
 }
 
 /** Capture active Vantage chart & attach screenshot to the trader's latest trade in Supabase */
@@ -717,19 +705,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'SYNC_ACCOUNT_BALANCE') {
-    syncAccountBalanceToSupabase(msg.account || {}, {
-      forceUpdateStarted: Boolean(msg.forceUpdateStarted),
-      customStartedBalance: msg.customStartedBalance ?? null,
-    })
+    syncAccountBalanceToSupabase(msg.account || {})
       .then((accountSync) => sendResponse({ ok: true, accountSync }))
       .catch((err) => sendResponse({ ok: false, error: err.message }));
-    return true;
-  }
-
-  if (msg.type === 'CLEAR_STARTED_OVERRIDE') {
-    chrome.storage.local.remove(['startedBalanceOverride']).then(() => {
-      sendResponse({ ok: true });
-    });
     return true;
   }
 
@@ -757,8 +735,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         'autoSync',
         'autoScreenshot',
         'autoBalanceSync',
-        'startedBalanceOverride',
-        'detectedFundingNet',
         'lastAccountSync',
         'lastSyncAt',
         'lastInsertedCount',

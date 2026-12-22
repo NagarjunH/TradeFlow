@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   name           TEXT NOT NULL DEFAULT 'NH Trader',
   base_currency  TEXT NOT NULL DEFAULT 'USD' CHECK (base_currency IN ('USD', 'INR')),
   initial_capital NUMERIC(12,2) NOT NULL DEFAULT 1000.00,
+  vantage_funding JSONB,
+  vantage_balance_at TIMESTAMPTZ,
   current_balance NUMERIC(12,2) NOT NULL DEFAULT 1000.00,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

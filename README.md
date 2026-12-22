@@ -30,3 +30,13 @@ If you are developing a production application, we recommend enabling type-aware
 ```
 
 See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Vantage funding sync (extension 1.2.0)
+
+1. Run [the funding migration](supabase/migrations/20261223_vantage_funding.sql) in the Supabase SQL editor for the project used by the extension. This adds nullable profile fields under the existing profile access policies. It does not modify historical trades or initial capital.
+2. In Chrome, load or reload the unpacked `extension` directory and refresh the Vantage and TradeFlow tabs. Connect the extension to the same TradeFlow account. Enable **Auto-Sync Account Balance**.
+3. In Vantage Web-Trade, open **Funding History**, select **All Types**, choose the desired period and press **Search**. Keep the totals visible. The extension watches for changes and polls every 15 seconds. The popup also has **Sync Balance & Funding**.
+4. Check the dates and amounts on the dashboard. For lifetime funding choose the entire account history, including the first deposit. Refresh TradeFlow if realtime updates are unavailable.
+
+The extension reads the English Vantage summary and DD/MM/YYYY date range. It saves one pair of gross totals per TradeFlow profile. Changing the range replaces that snapshot, including for overlapping periods. It does not maintain a transaction ledger or combine multiple broker accounts. Avoid using multiple Vantage accounts with one TradeFlow profile.
+
+Net invested is deposits minus withdrawals, including zero or negative results. Repeating a sync never adds the totals to the previous result. Trading P&L is the sum of recorded closed trades. Current balance comes from the broker when available. The editable chart baseline remains separate and may need correction if an older extension saved an incorrect value. It is not inferred from partial funding history.

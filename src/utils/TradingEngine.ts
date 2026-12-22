@@ -84,6 +84,7 @@ export function hasVerifiedBrokerBalance(
   const bal = settings?.currentBalance;
   if (bal == null || !isFinite(bal) || bal < 0) return false;
 
+  if (settings.brokerBalanceAt) return true;
   const isUntouchedSignupDefault =
     Math.abs(bal - 1000) < 0.01 || Math.abs(bal - 10000) < 0.01;
   let explicitBrokerSync = false;
@@ -105,6 +106,7 @@ export function calculatePerformance(trades: Trade[], settings: AppSettings): Pe
   const sorted = [...trades].sort((a, b) => new Date(`${a.date}T${a.time || '00:00'}`).getTime() - new Date(`${b.date}T${b.time || '00:00'}`).getTime());
 
   let runningBalance = initialCapital;
+  let tradingPnl = 0;
   let winningTrades = 0;
   let losingTrades = 0;
   let breakEvenTrades = 0;
@@ -138,7 +140,8 @@ export function calculatePerformance(trades: Trade[], settings: AppSettings): Pe
     } else if (Math.abs(pnl) <= 0.001) {
       r = 0;
     }
-    runningBalance += pnl;
+    tradingPnl += pnl;
+    runningBalance = initialCapital + tradingPnl;
     totalR += r;
 
     // Best & Worst
@@ -189,11 +192,10 @@ export function calculatePerformance(trades: Trade[], settings: AppSettings): Pe
   }
 
   const totalTrades = sorted.length;
-  const tradesNetPnl = runningBalance - initialCapital;
+  const netPnl = Number(tradingPnl.toFixed(2));
   const hasBrokerBalance = hasVerifiedBrokerBalance(settings, totalTrades, initialCapital);
   const currentBalance = hasBrokerBalance ? settings.currentBalance : runningBalance;
-  const netPnl = totalTrades > 0 ? tradesNetPnl : currentBalance - initialCapital;
-  const roiPercent = initialCapital > 0 ? ((currentBalance - initialCapital) / initialCapital) * 100 : 0;
+  const roiPercent = initialCapital > 0 ? (netPnl / initialCapital) * 100 : 0;
   const winRate = totalTrades > 0 ? (winningTrades / totalTrades) * 100 : 0;
   const lossRate = totalTrades > 0 ? (losingTrades / totalTrades) * 100 : 0;
 

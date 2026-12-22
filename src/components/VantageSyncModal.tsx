@@ -365,15 +365,10 @@ export const VantageSyncModal: React.FC<VantageSyncModalProps> = ({
                 <ShieldCheck className="w-5 h-5 text-[#10B981] shrink-0 mt-0.5" />
                 <div className="text-xs space-y-1">
                   <div className="font-bold text-[#15803D] dark:text-[#34D399]">
-                    100% Free &amp; Automatic Browser Bridge Included!
+                    Sync deposits and withdrawals
                   </div>
                   <p className="text-[#1F1A16] dark:text-[#CBD5E1]">
-                    <b>TradeFlow Vantage Bridge</b> Chrome Extension aapke repo ke{' '}
-                    <code className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono">
-                      extension/
-                    </code>{' '}
-                    folder me ready hai. Install hone ke baad Vantage terminal me trade close hote hi
-                    automatically TradeFlow me aa jayegi.
+                    With Auto-Sync Account Balance enabled, open Vantage Funding History, select All Types and search your full account period. The extension replaces the saved totals for the displayed range. Funding never counts as a trade.
                   </p>
                 </div>
               </div>

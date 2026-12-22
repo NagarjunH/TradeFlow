@@ -12,6 +12,8 @@ export interface Database {
           name: string;
           base_currency: string;
           initial_capital: number;
+          vantage_funding: Json | null;
+          vantage_balance_at: string | null;
           current_balance: number;
           created_at: string;
         };
@@ -20,6 +22,8 @@ export interface Database {
           name?: string;
           base_currency?: string;
           initial_capital?: number;
+          vantage_funding?: Json | null;
+          vantage_balance_at?: string | null;
           current_balance?: number;
           created_at?: string;
         };
@@ -27,6 +31,8 @@ export interface Database {
           name?: string;
           base_currency?: string;
           initial_capital?: number;
+          vantage_funding?: Json | null;
+          vantage_balance_at?: string | null;
           current_balance?: number;
         };
       };
