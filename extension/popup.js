@@ -21,6 +21,8 @@ const snapChartBtn = document.getElementById('snapChartBtn');
 const syncMsg = document.getElementById('syncMsg');
 const liveBalanceLabel = document.getElementById('liveBalanceLabel');
 const liveEquityLabel = document.getElementById('liveEquityLabel');
+const syncFundingBtn = document.getElementById('syncFundingBtn');
+const fundingMsg = document.getElementById('fundingMsg');
 const fundingTotals = document.getElementById('fundingTotals');
 const syncBalanceBtn = document.getElementById('syncBalanceBtn');
 const balanceMsg = document.getElementById('balanceMsg');
@@ -58,7 +60,7 @@ async function findTradeFlowTab() {
 }
 
 /** Collect scraped trades + live account balance (via chrome.scripting if granted, else tabs.sendMessage) */
-async function scrapeVantageAllFrames(tabId) {
+async function scrapeVantageAllFrames(tabId, fundingOnly = false) {
   if (chrome.scripting?.executeScript) {
     let frameCalls;
     try {
@@ -68,7 +70,9 @@ async function scrapeVantageAllFrames(tabId) {
       });
       frameCalls = await chrome.scripting.executeScript({
         target: { tabId, allFrames: true },
-        func: () => (typeof window.__tradeflowScrapeVantage === 'function' ? window.__tradeflowScrapeVantage() : null),
+        func: fundingOnly
+          ? () => ({ account: { funding: window.__tradeflowFunding?.() } })
+          : () => window.__tradeflowScrapeVantage?.(),
       });
     } catch {
       // Cross-origin frames may be unavailable. Retry in the main frame.
@@ -78,7 +82,9 @@ async function scrapeVantageAllFrames(tabId) {
       });
       frameCalls = await chrome.scripting.executeScript({
         target: { tabId, allFrames: false },
-        func: () => (typeof window.__tradeflowScrapeVantage === 'function' ? window.__tradeflowScrapeVantage() : null),
+        func: fundingOnly
+          ? () => ({ account: { funding: window.__tradeflowFunding?.() } })
+          : () => window.__tradeflowScrapeVantage?.(),
       });
     }
 
@@ -105,6 +111,9 @@ async function scrapeVantageAllFrames(tabId) {
 
     if (!bestAccount) {
       bestAccount = results[0]?.account || { currentBalance: null, equity: null, fundingNet: null };
+    }
+    if (fundingOnly && results.filter(r => r.account?.funding).length > 1) {
+      throw new Error('Multiple funding panels found. Open one Vantage account and retry.');
     }
     const summary = results.find(r => r.account?.funding)?.account;
     if (summary) bestAccount = { ...bestAccount, funding: summary.funding, fundingNet: summary.fundingNet };
@@ -195,14 +204,16 @@ async function refreshUI() {
 
     const lastAcct = data.lastAccountSync?.userId === session.user.id ? data.lastAccountSync : null;
     const funding = lastAcct?.funding;
-    if (lastAcct?.needsMigration) showMsg(balanceMsg, 'Funding requires the vantage_funding SQL migration in Supabase.', true);
+    if (lastAcct?.needsMigration) showMsg(fundingMsg, 'Saved locally. Apply the vantage_funding migration for cloud sync.', true);
     const money = cents => new Intl.NumberFormat('en-US', {
       style: 'currency', currency: funding.currency,
     }).format(cents / 100);
     fundingTotals.textContent = funding ? [
+      (lastAcct.needsMigration ? 'Local' : 'Cloud') + ' · ' + new Date(funding.syncedAt).toLocaleString(),
       funding.from + ' – ' + funding.to,
       'Deposits  ' + money(funding.depositCents),
       'Withdrawals  ' + money(funding.withdrawalCents),
+      'Visible entries  ' + (funding.entries?.length || 0),
       'Net invested  ' + money(funding.depositCents - funding.withdrawalCents),
     ].join('\n') : 'No funding synced yet.';
     const sym = lastAcct?.currency === 'INR' ? '₹' : '$';
@@ -225,7 +236,7 @@ async function refreshUI() {
     const vTab = await findVantageTab();
     if (!vTab) {
       vantageStatusText.innerHTML =
-        '<span style="color:#fbbf24;">⚠ Open <b>secure.vantagemarkets.com/web-trade</b> and click the <b>Position History</b> tab.</span>';
+        '<span style="color:#fbbf24;">⚠ Open <b>secure.vantagemarkets.com/web-trade</b> and select Position History or Funding History.</span>';
       syncNowBtn.disabled = true;
       if (snapChartBtn) snapChartBtn.disabled = true;
       if (syncBalanceBtn) syncBalanceBtn.disabled = true;
@@ -248,7 +259,9 @@ async function refreshUI() {
             liveEquityLabel.textContent = `${pSym}${Number(preview.account.equity).toFixed(2)}`;
           }
           if (preview.account?.funding) {
-            vantageStatusText.textContent = 'Funding History detected. The selected range replaces the previous totals.';
+            const found = preview.account.funding;
+            vantageStatusText.textContent = 'Detected funding ' + found.from + ' – ' + found.to +
+              ' · Net ' + ((found.depositCents - found.withdrawalCents) / 100).toFixed(2) + ' ' + (found.currency || '');
           } else if (preview.count > 0) {
             vantageStatusText.innerHTML = `<span style="color:#34d399;">🟢 Detected <b>${preview.count}</b> closed trade(s) in Vantage Position History.</span>`;
           } else if (vTab.url && !vTab.url.includes('/web-trade')) {
@@ -375,6 +388,31 @@ if (autoBalanceSyncToggle) {
 }
 
 
+syncFundingBtn.addEventListener('click', async () => {
+  clearMsg(fundingMsg);
+  syncFundingBtn.disabled = true;
+  syncFundingBtn.textContent = 'Reading Funding History…';
+  try {
+    const tab = await findVantageTab();
+    if (!tab) throw new Error('Open Vantage Web-Trade to sync funding.');
+    const { account } = await scrapeVantageAllFrames(tab.id, true);
+    if (!account?.funding) {
+      throw new Error('No complete funding summary found. Open Funding History, choose All Types and a date range, click Search, then wait for both totals.');
+    }
+    const res = await chrome.runtime.sendMessage({
+      type: 'SYNC_FUNDING_HISTORY', funding: account.funding,
+    });
+    await refreshUI();
+    if (!res?.ok || !res.accountSync?.funding) throw new Error(res?.error || 'Funding save failed.');
+    showMsg(fundingMsg, 'Funding History saved to TradeFlow. Totals include the selected period. Only visible rows are previewed.');
+  } catch (error) {
+    showMsg(fundingMsg, error.message, true);
+  } finally {
+    syncFundingBtn.disabled = false;
+    syncFundingBtn.textContent = 'Sync Funding History';
+  }
+});
+
 if (syncBalanceBtn) {
   syncBalanceBtn.addEventListener('click', async () => {
     clearMsg(balanceMsg);
@@ -388,20 +426,20 @@ if (syncBalanceBtn) {
     try {
       const scraped = await scrapeVantageAllFrames(vTab.id);
       const acct = scraped?.account || {};
-      if (acct.currentBalance == null && !acct.funding) {
+      if (acct.currentBalance == null) {
         const hint = acct.debugTopText ? ` Read: [${acct.debugTopText}]` : '';
         showMsg(balanceMsg, 'Live Vantage Balance not visible on page.' + hint, true);
       } else {
         const res = await chrome.runtime.sendMessage({
           type: 'SYNC_ACCOUNT_BALANCE',
-          account: acct,
+          account: { currentBalance: acct.currentBalance, equity: acct.equity, currency: acct.currency },
           forceUpdate: true,
         });
         if (res?.ok && res.accountSync) {
           const sym = res.accountSync.currency === 'INR' ? '₹' : '$';
           showMsg(
             balanceMsg,
-            acct.funding ? 'Funding totals synced.' : 'Current balance: ' + sym + Number(res.accountSync.currentBalance).toFixed(2)
+            'Current balance: ' + sym + Number(res.accountSync.currentBalance).toFixed(2)
           );
           await refreshUI();
         } else {
@@ -416,7 +454,7 @@ if (syncBalanceBtn) {
       );
     } finally {
       syncBalanceBtn.disabled = false;
-      syncBalanceBtn.textContent = '💰 Sync Balance & Funding';
+      syncBalanceBtn.textContent = 'Sync Live Balance';
     }
   });
 }

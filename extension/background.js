@@ -531,11 +531,18 @@ async function syncAccountBalanceToSupabase(accountInfo, options = {}) {
     }
     // Older installations can still sync their live balance before the migration.
     const needsMigration = Boolean(accountInfo.funding && !Object.hasOwn(profile, 'vantage_funding'));
-    const summary = needsMigration ? null : accountInfo.funding;
-    const saved = profile.vantage_funding;
+    const summary = accountInfo.funding;
+    const key = 'funding:' + userId;
+    const pending = (await chrome.storage.local.get(key))[key];
+    const saved = profile.vantage_funding ?? pending;
     let funding = saved?.currency === currency ? saved : null;
     if (summary) {
-      const { depositCents, withdrawalCents, from, to } = summary;
+      const { depositCents, withdrawalCents, from, to, entries = [] } = summary;
+      if (!Array.isArray(entries) || entries.length > 200 || entries.some(e =>
+        !Number.isSafeInteger(e?.cents) || !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(e.time) ||
+        e.time.slice(0, 10) < from || e.time.slice(0, 10) > to)) {
+        throw new Error('Invalid funding history rows.');
+      }
       if (![depositCents, withdrawalCents].every(n => Number.isSafeInteger(n) && n >= 0) ||
           ![from, to].every(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d))) || from > to) {
         throw new Error('Invalid funding totals or date range.');
@@ -544,10 +551,14 @@ async function syncAccountBalanceToSupabase(accountInfo, options = {}) {
           (currency !== profile.base_currency && !patch.base_currency)) {
         throw new Error('Funding and account currencies differ. Check the selected account.');
       }
+      const previous = funding?.entries ?? [];
+      const rowsChanged = previous.length !== entries.length ||
+        entries.some((e, i) => e.time !== previous[i]?.time || e.cents !== previous[i]?.cents);
       if (!funding || funding.from !== from || funding.to !== to ||
-          funding.depositCents !== depositCents || funding.withdrawalCents !== withdrawalCents) {
-        funding = { depositCents, withdrawalCents, from, to, currency, syncedAt: new Date().toISOString() };
-        patch.vantage_funding = funding;
+          funding.depositCents !== depositCents || funding.withdrawalCents !== withdrawalCents ||
+          (!needsMigration && !profile.vantage_funding) || rowsChanged) {
+        funding = { depositCents, withdrawalCents, from, to, currency, entries, syncedAt: new Date().toISOString() };
+        if (!needsMigration) patch.vantage_funding = funding;
       }
     }
     const changed = Object.keys(patch).length > 0;
@@ -562,14 +573,17 @@ async function syncAccountBalanceToSupabase(accountInfo, options = {}) {
     }
 
     const accountSync = {
-      userId, funding, currency, needsMigration,
+      userId, funding, currency, needsMigration: needsMigration || Boolean(!summary && pending && !profile.vantage_funding),
       currentBalance: Number.isFinite(live) ? live : null,
       equity: accountInfo.equity ?? null,
       syncedAt: new Date().toISOString(),
     };
-    await chrome.storage.local.set({ lastAccountSync: accountSync });
+    await chrome.storage.local.set({
+      lastAccountSync: accountSync,
+      ...(summary ? { [key]: needsMigration ? funding : null } : {}),
+    });
     if (changed && (!options.silentNotify || needsMigration)) notifyTradeFlowTabs(0, Number.isFinite(live));
-    if (needsMigration) throw new Error('Apply the TradeFlow vantage_funding migration before syncing funding.');
+    if (needsMigration) throw new Error('Saved locally in this browser. Apply the vantage_funding migration for cloud sync.');
     return accountSync;
   });
 }
@@ -701,6 +715,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     chrome.storage.local.set({ autoBalanceSync: Boolean(msg.enabled) }).then(() => {
       sendResponse({ ok: true });
     });
+    return true;
+  }
+
+  if (msg.type === 'SYNC_FUNDING_HISTORY') {
+    if (!msg.funding) {
+      sendResponse({ ok: false, error: 'No funding history detected.' });
+      return true;
+    }
+    syncAccountBalanceToSupabase({ funding: msg.funding })
+      .then(accountSync => sendResponse({ ok: true, accountSync }))
+      .catch(err => sendResponse({ ok: false, error: err.message }));
     return true;
   }
 

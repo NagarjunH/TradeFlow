@@ -52,7 +52,7 @@ function bridge(text = history) {
   vm.runInNewContext(script('vantage-content'), content);
   const preview = () => window.__tradeflowScrapeVantage().account;
   const sync = () => sendMessage({ type: 'SYNC_ACCOUNT_BALANCE', account: preview() });
-  return { state, body, profile, writes, errors, preview, sync, poll: async () => {
+  return { state, sendMessage, window, body, profile, writes, errors, preview, sync, poll: async () => {
     poll();
     await new Promise(resolve => setImmediate(resolve));
   }};
@@ -162,4 +162,79 @@ test('an explicitly synced broker balance is respected even at the signup defaul
   const result = calculatePerformance([{ date: '2026-12-22', pnl: 12 }], settings);
   assert.equal(result.currentBalance, 1000);
   assert.equal(result.netPnl, 12);
+});
+
+const terminal = 'Position HistoryFunding History01/09/2026 - 22/12/2026All TypesSearchResetDeposit: +424.00Withdraw: −184.03 ' +
+  'Time Currency Amount Type Comment 21/12/2026 17:19:41 USD -30.00 Withdraw Withdraw-IN-CPS ' +
+  '14/12/2026 14:04:42 USD +132.00 Deposit Deposit-IN-UPI-India-CPS-APP ' +
+  '27/11/2026 11:07:41 USD -121.30 Withdraw Withdraw-IN-CPS Assets Equity 148.30 USD Balance 148.30 USD EUR';
+
+test('popup funding button saves the selected range and partial rows independently of balance', async () => {
+  const b = bridge(terminal);
+  const elements = {};
+  const document = { getElementById(id) {
+    return elements[id] ??= {
+      classList: { add() {}, remove() {} },
+      addEventListener(event, handler) { this[event] = handler; },
+    };
+  }};
+  const chrome = {
+    runtime: { sendMessage: b.sendMessage },
+    tabs: { query: async () => [{ id: 1, url: 'https://secure.vantagemarkets.com/web-trade/trade/XAUUSD' }] },
+    scripting: { executeScript: async ({ func }) => func ? [{ result: func() }] : [] },
+  };
+  vm.runInNewContext(script('popup'), { document, chrome, window: b.window });
+  await new Promise(resolve => setImmediate(resolve));
+  await elements.syncFundingBtn.click();
+  assert.match(elements.fundingMsg.textContent, /saved to TradeFlow/);
+  assert.match(elements.fundingTotals.textContent, /239\.97/);
+  assert.deepEqual(Object.keys(b.writes[0]), ['vantage_funding']);
+  const f = b.profile.vantage_funding;
+  assert.equal(f.from, '2026-09-01');
+  assert.deepEqual(f.entries.map(e => e.cents), [-3000, 13200, -12130]);
+  assert.equal(f.entries[0].time, '2026-12-21 17:19:41');
+  assert.equal(b.profile.current_balance, 400);
+  f.entries = f.entries.map(({ cents, time }) => ({ cents, time }));
+  await elements.syncFundingBtn.click();
+  assert.equal(b.writes.length, 1);
+  b.body.innerText = terminal.replace('All Types', 'Withdraw');
+  await elements.syncFundingBtn.click();
+  assert.match(elements.fundingMsg.textContent, /All Types/);
+  assert.equal(b.writes.length, 1);
+});
+
+test('local funding reaches only the matching TradeFlow user and clears after migration', async () => {
+  const b = bridge(terminal);
+  delete b.profile.vantage_funding;
+  await b.poll();
+  assert.equal(netInvested(b.state['funding:test-user']), 239.97);
+  let user = 'other';
+  let onChange;
+  const data = new Map();
+  const localStorage = {
+    length: 1, key: () => 'sb-stmmeddkycvhelvxgone-auth-token',
+    getItem: key => key.startsWith('sb-') ? JSON.stringify({ access_token: 'test', user: { id: user } }) : data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key),
+  };
+  const chrome = {
+    storage: { local: { get: async () => b.state }, onChanged: { addListener(fn) { onChange = fn; } } },
+    runtime: { sendMessage: async () => {}, onMessage: { addListener() {} } },
+  };
+  vm.runInNewContext(script('tradeflow-bridge'), {
+    localStorage, chrome, console, CustomEvent: class {}, window: { dispatchEvent() {} },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(data.size, 0);
+  user = 'test-user';
+  const refresh = async () => {
+    onChange({ 'funding:test-user': {} }, 'local');
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await refresh();
+  assert.equal(netInvested(JSON.parse(data.get('tradeflow:funding:test-user'))), 239.97);
+  b.profile.vantage_funding = null;
+  await b.poll();
+  await refresh();
+  assert.equal(data.size, 0);
+  assert.equal(netInvested(b.profile.vantage_funding), 239.97);
 });

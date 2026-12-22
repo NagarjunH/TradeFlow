@@ -5,6 +5,17 @@ import { readFunding } from '../../utils/funding';
 import { supabase } from '../supabase';
 import { db as activeDb, LOCAL_ID, defaultSettings, type AppSettings } from '../../db/db';
 
+function localFunding(userId: string, currency: string) {
+  try {
+    const raw = localStorage.getItem('tradeflow:funding:' + userId);
+    const snapshot = raw && readFunding(JSON.parse(raw), currency);
+    return snapshot ? { ...snapshot, localOnly: true } : undefined;
+  } catch (error) {
+    console.warn('Cannot read local Vantage funding', error);
+    return undefined;
+  }
+}
+
 export const settingsApi = {
   /** Read immediately from local Dexie (<50ms) */
   async getLocal(): Promise<AppSettings> {
@@ -32,7 +43,7 @@ export const settingsApi = {
 
       const cached = await db.settings.get("settings");
       const balances = {
-        funding: readFunding(p.vantage_funding, p.base_currency),
+        funding: readFunding(p.vantage_funding, p.base_currency) ?? localFunding(userId, p.base_currency),
         brokerBalanceAt: p.vantage_balance_at ?? undefined,
         currentBalance: Number(p.current_balance),
         initialCapital: Number(p.initial_capital),

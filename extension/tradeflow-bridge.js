@@ -35,12 +35,36 @@
     return session;
   }
 
+  // Deliver a local snapshot only to the matching signed-in TradeFlow user.
+  async function publishPendingFunding() {
+    const id = readSupabaseSessionFromLocalStorage()?.user.id;
+    if (!id) return;
+    const key = 'funding:' + id;
+    const data = await chrome.storage.local.get(key);
+    if (readSupabaseSessionFromLocalStorage()?.user.id !== id) return;
+    const localKey = 'tradeflow:' + key;
+    const next = data[key] ? JSON.stringify(data[key]) : null;
+    if (localStorage.getItem(localKey) === next) return;
+    if (next) localStorage.setItem(localKey, next);
+    else localStorage.removeItem(localKey);
+    window.dispatchEvent(new CustomEvent('tradeflow:broker-synced', { detail: { insertedCount: 0 } }));
+  }
+
+  function refreshFunding() {
+    publishPendingFunding().catch(error => console.warn('Local funding sync failed', error));
+  }
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && Object.keys(changes).some(key => key.startsWith('funding:'))) refreshFunding();
+  });
+  refreshFunding();
+
   // Push session immediately on load if TradeFlow is logged in
   pushSessionToExtension();
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === 'GRAB_SESSION_NOW') {
       const s = pushSessionToExtension();
+      refreshFunding();
       sendResponse({ ok: Boolean(s), session: s });
       return true;
     }

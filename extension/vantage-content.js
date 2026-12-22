@@ -230,13 +230,13 @@
   // Visible rows can be virtualized, nested or repeated. Never sum them.
   function scrapeFundingHistory() {
     const text = (document.body?.innerText || '').replace(/\s+/g, ' ').replace(/−/g, '-');
-    if (!/\bFunding History\b/i.test(text)) return null;
-    const summaries = [...text.matchAll(/\bDeposits?\s*:\s*([+$₹\s]*)(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})\s*Withdraw(?:als?)?\s*:\s*([-$₹\s]*)(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?![\d.,])/gi)];
+    if (!/Funding\s*History/i.test(text)) return null;
+    const summaries = [...text.matchAll(/Deposits?\s*[:：]\s*([+$₹\s]*)(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})\s*Withdraw(?:als?)?\s*[:：]\s*([-$₹\s]*)(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?![\d.,])/gi)];
     if (summaries.length !== 1) return null;
     const [summary] = summaries;
-    const controls = text.slice(Math.max(0, summary.index - 250), summary.index);
+    const controls = text.slice(0, summary.index).split(/Funding\s*History/i).pop();
     const inputs = Array.from(document.querySelectorAll('input')).filter(input => input.getClientRects().length);
-    if (!/\bAll Types\b/i.test(controls) && !inputs.some(input => /^All Types$/i.test(input.value))) return null;
+    if (!/All\s*Types/i.test(controls) && !inputs.some(input => /^All Types$/i.test(input.value))) return null;
 
     // Some terminals render the range as input values instead of visible text.
     const values = inputs
@@ -254,12 +254,28 @@
     if (![depositCents, withdrawalCents].every(Number.isSafeInteger)) return null;
     const symbols = summary[1] + summary[4];
     if (symbols.includes('₹') && symbols.includes('$')) return null;
-    const codes = new Set(text.slice(summary.index + summary[0].length).match(/\b(?:USD|INR|EUR|GBP|AUD|CAD|SGD)\b/g) ?? []);
+    const table = text.slice(summary.index + summary[0].length).split(/\bAssets\b/i)[0];
+    const codes = new Set(table.match(/\b(?:USD|INR|EUR|GBP|AUD|CAD|SGD)\b/g) ?? []);
     if (symbols.includes('₹')) codes.add('INR');
     if (symbols.includes('$')) codes.add('USD');
     if (codes.size > 1) return null;
-    const currency = [...codes][0] ?? null;
-    return { from, to, depositCents, withdrawalCents, currency };
+    // Only visible entries are available in a virtualized table. Store these
+    // as a dated preview, never as a second source of account totals.
+    const entries = [];
+    const row = /(\d{2}\/\d{2}\/\d{4})\s+(\d{2}:\d{2}:\d{2})\s*([A-Z]{3})\s*([+-]?)\s*(\d[\d,]*\.\d{2})\s*(Deposit|Withdraw(?:al)?)/gi;
+    for (const match of table.matchAll(row)) {
+      const [, date, time, code, sign, amount, label] = match;
+      const day = date.split('/').reverse().join('-');
+      const deposit = /^deposit$/i.test(label);
+      const cents = Number(amount.replace(/[,.]/g, ''));
+      if (day < from || day > to || !Number.isSafeInteger(cents) ||
+          (deposit ? sign === '-' : sign === '+')) return null;
+      codes.add(code.toUpperCase());
+      if (codes.size > 1) return null;
+      entries.push({ time: day + ' ' + time, cents: deposit ? cents : -cents });
+      if (entries.length === 200) break;
+    }
+    return { from, to, depositCents, withdrawalCents, currency: [...codes][0] ?? null, entries };
   }
 
   function balanceKey(account) {
@@ -334,7 +350,7 @@
     };
 
     const balanceLabelRx =
-      /^(?:(?:Account|Available|Wallet|Cash|Total|Net|Free)\s+)?(?:Balance|Funds|Assets|Value|Liquidation)(?:\s*\((?:[A-Z]{3}|[$₹€£])\))?\s*:?/i;
+      /^(?:(?:Account|Available|Wallet|Cash|Total|Net|Free)\s+)?(?:Balance|Funds|Value|Liquidation)(?:\s*\((?:[A-Z]{3}|[$₹€£])\))?\s*:?/i;
     const equityLabelRx =
       /^(?:(?:Account|Net|Total)\s+)?Equity(?:\s*\((?:[A-Z]{3}|[$₹€£])\))?\s*:?/i;
 
@@ -652,6 +668,7 @@
 
   chrome.runtime.onMessage.addListener(onRuntimeMessage);
 
+  window.__tradeflowFunding = scrapeFundingHistory;
   window.__tradeflowScrapeVantage = () => ({
     trades: scrapeVantagePositionHistory(),
     account: scrapeVantageAccountBalance(),

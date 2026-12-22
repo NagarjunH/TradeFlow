@@ -986,8 +986,31 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               </div>
               <div className="text-[10px] text-[#786F66] dark:text-[#94A3B8]">
                 <dt className="sr-only">Vantage funding period</dt>
+                {funding.localOnly && <dd>Saved on this browser only</dd>}
                 <dd title={'Synced ' + new Date(funding.syncedAt).toLocaleString()}>{funding.from} – {funding.to}</dd>
               </div>
+              {!!funding.entries?.length && (
+                <div>
+                  <dt className="sr-only">Funding history</dt>
+                  <dd>
+                    <details>
+                      <summary className="cursor-pointer">Visible entries ({funding.entries.length})</summary>
+                      <p>Broker time · Partial list</p>
+                      <ul className="max-h-40 overflow-y-auto tabular-nums">
+                        {funding.entries.map(({ time, cents }, index) => (
+                          <li className="border-t py-1" key={time + index}>
+                            <time>{time}</time>
+                            <div className="flex justify-between">
+                              <span>{cents < 0 ? 'Withdrawal' : 'Deposit'}</span>
+                              <span>{formatMoney(cents / 100)}</span>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  </dd>
+                </div>
+              )}
             </dl>
           ) : (
             <p className="text-[11px] text-[#786F66] dark:text-[#94A3B8]">Manual baseline · No funding synced</p>
