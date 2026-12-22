@@ -8,7 +8,7 @@
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (key && key.startsWith('sb-') && key.endsWith('-auth-token')) {
+        if (key === 'sb-stmmeddkycvhelvxgone-auth-token') {
           const raw = localStorage.getItem(key);
           if (!raw) continue;
           const parsed = JSON.parse(raw);
@@ -23,14 +23,14 @@
           }
         }
       }
-    } catch (_) {}
+    } catch (error) { console.warn('Cannot read TradeFlow session', error); }
     return null;
   }
 
   function pushSessionToExtension() {
     const session = readSupabaseSessionFromLocalStorage();
     if (session) {
-      chrome.runtime.sendMessage({ type: 'SAVE_SESSION_FROM_APP', session }).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'SAVE_SESSION_FROM_APP', session }).catch(error => console.warn('Session bridge unavailable', error));
     }
     return session;
   }
@@ -49,7 +49,7 @@
       if (msg.balanceSynced) {
         try {
           localStorage.setItem('tradeflow_broker_balance_synced', '1');
-        } catch (_) {}
+        } catch (error) { console.warn('[TradeFlow] Could not persist balance sync status', error); }
       }
       window.dispatchEvent(
         new CustomEvent('tradeflow:broker-synced', {

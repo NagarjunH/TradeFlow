@@ -1,5 +1,5 @@
 import type { Trade } from '../db/db';
-import { classifyTradeOutcome } from './TradingEngine';
+import { classifyTradeOutcome } from './TradingEngine.ts';
 
 export interface ParsedVantageTrade {
   brokerTicketId: string;
@@ -80,7 +80,7 @@ export function parseVantageTimestamp(
   rawTs: string,
   convertBrokerToLocal = true,
   brokerOffsetHours = 2
-): { date: string; time: string; utcHour: number } {
+): { date: string; time: string; utcHour: number; utcMs: number } | null {
   const trimmed = rawTs.trim();
 
   // Match DD/MM/YYYY HH:mm:ss or DD/MM/YYYY HH:mm
@@ -109,21 +109,11 @@ export function parseVantageTimestamp(
     minute = parseInt(ymdMatch[5], 10);
     second = parseInt(ymdMatch[6] || '0', 10);
   } else {
-    const fallback = new Date(trimmed);
-    if (!isNaN(fallback.getTime())) {
-      return {
-        date: fallback.toISOString().split('T')[0],
-        time: fallback.toTimeString().slice(0, 5),
-        utcHour: fallback.getUTCHours(),
-      };
-    }
-    const now = new Date();
-    return {
-      date: now.toISOString().split('T')[0],
-      time: now.toTimeString().slice(0, 5),
-      utcHour: now.getUTCHours(),
-    };
+    return null;
   }
+
+  const stamp = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (stamp.getUTCFullYear() !== year || stamp.getUTCMonth() !== month - 1 || stamp.getUTCDate() !== day || hour > 23 || minute > 59 || second > 59) return null;
 
   // Construct UTC timestamp by subtracting broker UTC offset
   const utcMs = Date.UTC(year, month - 1, day, hour, minute, second) - brokerOffsetHours * 3600 * 1000;
@@ -141,6 +131,7 @@ export function parseVantageTimestamp(
       date: `${localYear}-${localMonth}-${localDay}`,
       time: `${localHour}:${localMin}`,
       utcHour,
+      utcMs,
     };
   }
 
@@ -149,6 +140,7 @@ export function parseVantageTimestamp(
     date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
     time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
     utcHour,
+    utcMs,
   };
 }
 
@@ -194,28 +186,30 @@ export function parseVantageHistoryText(
     for (const line of lines) {
       if (line.startsWith('Closed Trades') || line.startsWith('Order Number')) continue;
       const parts = line.split(',').map((p) => p.trim());
-      if (parts.length < 10) continue;
+      if (parts.length < 14) continue;
 
       const orderNum = parts[0];
       if (!/^\d{7,12}$/.test(orderNum)) continue;
 
-      const symbolRaw = parts[2] || 'XAUUSD';
+      if (!parts[2] || !/^(buy|sell)$/i.test(parts[3]) || !parts[13]) continue;
+      const symbolRaw = parts[2];
       const orderTypeRaw = (parts[3] || 'Buy').toUpperCase();
       const order: 'BUY' | 'SELL' = orderTypeRaw === 'SELL' ? 'SELL' : 'BUY';
-      const lotSize = parseFloat(parts[4]) || 0.01;
+      const lotSize = Number(parts[4]);
       const entryPrice = parseFloat(parts[5]) || 0;
       const openTimeRaw = parts[6] || '';
       const exitPrice = parseFloat(parts[7]) || 0;
       const closeTimeRaw = parts[8] || '';
       const swapRaw = parts[12] || '0';
-      const netPnl = parseFloat(parts[13]) || 0;
+      const netPnl = Number(parts[13]);
+      if (!Number.isFinite(netPnl) || !Number.isFinite(lotSize) || lotSize <= 0 || entryPrice <= 0 || exitPrice <= 0) continue;
       const remarks = parts[15] || '';
 
       const brokerTicketId = `vnt_${orderNum}`;
       if (seenTickets.has(brokerTicketId)) continue;
-      seenTickets.add(brokerTicketId);
-
       const parsedClose = parseVantageTimestamp(closeTimeRaw, convertBrokerToLocal, 2);
+      if (!parsedClose) continue;
+      seenTickets.add(brokerTicketId);
       const session = detectSessionFromUtcHour(parsedClose.utcHour);
       const pair = normalizePairSymbol(symbolRaw);
 
@@ -289,6 +283,7 @@ export function parseVantageHistoryText(
     const closeTimeRaw = match[10].trim();
 
     const parsedClose = parseVantageTimestamp(closeTimeRaw, convertBrokerToLocal, 2);
+    if (!parsedClose) continue;
     const session = detectSessionFromUtcHour(parsedClose.utcHour);
     const brokerTicketId = buildVantageTicketId(
       symbolRaw,
@@ -364,6 +359,7 @@ export function parseVantageHistoryText(
       if (!closeTimeRaw) continue;
 
       const parsedClose = parseVantageTimestamp(closeTimeRaw, convertBrokerToLocal, 2);
+      if (!parsedClose) continue;
       const session = detectSessionFromUtcHour(parsedClose.utcHour);
       const brokerTicketId = buildVantageTicketId(
         symbolRaw,
@@ -446,4 +442,22 @@ export function toTradeFlowPayload(parsed: ParsedVantageTrade): Omit<Trade, 'id'
     createdAt: now,
     updatedAt: now,
   };
+}
+
+export function averageHoldingTime(trades: Pick<Trade, "openTimeRaw" | "closeTimeRaw">[]) {
+  let duration = 0;
+  let count = 0;
+  for (const trade of trades) {
+    if (!trade.openTimeRaw || !trade.closeTimeRaw) continue;
+    const open = parseVantageTimestamp(trade.openTimeRaw, false);
+    const close = parseVantageTimestamp(trade.closeTimeRaw, false);
+    if (!open || !close || close.utcMs < open.utcMs) continue;
+    duration += close.utcMs - open.utcMs;
+    count++;
+  }
+  if (!count) return "—";
+  const seconds = Math.round(duration / count / 1000);
+  if (seconds < 60) return seconds + "s";
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? minutes + "m" : Math.floor(minutes / 60) + "h " + minutes % 60 + "m";
 }

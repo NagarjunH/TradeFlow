@@ -1,3 +1,4 @@
+import { getLocalDateIso } from '../utils/localDate';
 import React, { useState, useEffect } from 'react';
 import { 
   BookOpen, 
@@ -46,7 +47,7 @@ import {
 import { storageApi } from '../lib/api/storageApi';
 import { supabase } from '../lib/supabase';
 
-export const getOutcomeBadge = (outcome: string) => {
+const getOutcomeBadge = (outcome: string) => {
   switch (outcome) {
     case 'TARGET':
       return {
@@ -212,7 +213,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
         ];
         return `${monthNames[monthIdx] || parts[1]} ${day}, ${year}`;
       }
-    } catch (_) {}
+    } catch (error) { console.warn('Date formatting failed', error); }
     return dateStr;
   };
 
@@ -290,7 +291,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
   }, [screenshotModalTrade]);
 
   // Convert db trades into structured journal rows reflecting actual trades taken
-  const dbMappedTrades: TradeRow[] = trades.map((t, idx) => {
+  const dbMappedTrades = React.useMemo<TradeRow[]>(() => trades.map((t, idx) => {
     const rawPnl = Number(t.pnl) || 0;
     let rMult = t.rMultiple != null ? Number(t.rMultiple) : 0;
     if (rawPnl < -0.001 && rMult > 0) rMult = -rMult;
@@ -352,7 +353,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
       needsReview,
       rawTrade: { ...t, rMultiple: rMult },
     };
-  });
+  }), [trades, currSymbol]);
 
   // Dynamic filter options built from actual trades taken
   const availablePairs = React.useMemo(() => {
@@ -381,47 +382,44 @@ export const JournalView: React.FC<JournalViewProps> = ({
     return { vantage, manual, pendingReview, withChart };
   }, [dbMappedTrades]);
 
-  // Active pool of trades
-  let poolOfTrades: TradeRow[] = dbMappedTrades;
-  if (selectedDateFilter) {
-    poolOfTrades = poolOfTrades.filter((t) => t.rawDate === selectedDateFilter);
-  }
+  const todayStr = getLocalDateIso();
+  const filteredList = React.useMemo(() => {
+    const today = new Date(todayStr + 'T12:00:00');
+    const start = new Date(today);
+    start.setDate(start.getDate() - 6);
+    const sevenDaysAgoStr = getLocalDateIso(start);
+    const thisMonthPrefix = todayStr.slice(0, 7);
+    const previousMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+    const lastMonthPrefix = getLocalDateIso(previousMonth).slice(0, 7);
+    return dbMappedTrades.filter(t => {
+      if (selectedDateFilter && t.rawDate !== selectedDateFilter) return false;
+      if (filterSource === 'VANTAGE' && !t.brokerSource && !t.brokerTicketId) return false;
+      if (filterSource === 'MANUAL' && (t.brokerSource || t.brokerTicketId)) return false;
+      if (filterSource === 'NEEDS_REVIEW' && !t.needsReview) return false;
+      if (filterSource === 'WITH_CHART' && !t.chart) return false;
 
-  // Filter application
-  const todayStr = new Date().toISOString().split('T')[0];
-  const sevenDaysAgoStr = new Date(Date.now() - 6 * 86400000).toISOString().split('T')[0];
-  const thisMonthPrefix = todayStr.slice(0, 7);
-  const prevMonthDt = new Date();
-  prevMonthDt.setMonth(prevMonthDt.getMonth() - 1);
-  const lastMonthPrefix = `${prevMonthDt.getFullYear()}-${String(prevMonthDt.getMonth() + 1).padStart(2, '0')}`;
+      if (filterDateRange === 'TODAY' && t.rawDate !== todayStr) return false;
+      if (filterDateRange === 'LAST_7' && (t.rawDate < sevenDaysAgoStr || t.rawDate > todayStr)) return false;
+      if (filterDateRange === 'THIS_MONTH' && !t.rawDate.startsWith(thisMonthPrefix)) return false;
+      if (filterDateRange === 'LAST_MONTH' && !t.rawDate.startsWith(lastMonthPrefix)) return false;
+      if (filterDateRange.startsWith('MONTH:') && !t.rawDate.startsWith(filterDateRange.slice(6))) return false;
 
-  const filteredList = poolOfTrades.filter((t) => {
-    if (filterSource === 'VANTAGE' && !t.brokerSource && !t.brokerTicketId) return false;
-    if (filterSource === 'MANUAL' && (t.brokerSource || t.brokerTicketId)) return false;
-    if (filterSource === 'NEEDS_REVIEW' && !t.needsReview) return false;
-    if (filterSource === 'WITH_CHART' && !t.chart) return false;
+      if (filterSession !== 'ALL' && t.session.toLowerCase() !== filterSession.toLowerCase()) return false;
+      if (filterPair !== 'ALL' && t.pair.replace('/', '') !== filterPair.replace('/', '')) return false;
+      if (filterSuccessRate !== 'ALL' && t.tradeSuccessRate !== filterSuccessRate) return false;
 
-    if (filterDateRange === 'TODAY' && t.rawDate !== todayStr) return false;
-    if (filterDateRange === 'LAST_7' && t.rawDate < sevenDaysAgoStr) return false;
-    if (filterDateRange === 'THIS_MONTH' && !t.rawDate.startsWith(thisMonthPrefix)) return false;
-    if (filterDateRange === 'LAST_MONTH' && !t.rawDate.startsWith(lastMonthPrefix)) return false;
-    if (filterDateRange.startsWith('MONTH:') && !t.rawDate.startsWith(filterDateRange.slice(6))) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase();
+        const hay = `${t.pair} ${t.order} ${t.tradeSuccessRate} ${t.brokerTicketId || ''} ${t.session} ${t.pnl}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
 
-    if (filterSession !== 'ALL' && t.session.toLowerCase() !== filterSession.toLowerCase()) return false;
-    if (filterPair !== 'ALL' && t.pair.replace('/', '') !== filterPair.replace('/', '')) return false;
-    if (filterSuccessRate !== 'ALL' && t.tradeSuccessRate !== filterSuccessRate) return false;
-
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      const hay = `${t.pair} ${t.order} ${t.tradeSuccessRate} ${t.brokerTicketId || ''} ${t.session} ${t.pnl}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-
-    return true;
-  });
+      return true;
+    });
+  }, [dbMappedTrades, todayStr, selectedDateFilter, filterSource, filterDateRange, filterSession, filterPair, filterSuccessRate, searchQuery]);
 
   // Sort trades: Newest First by default (by execution timestamp + tradeNumber), toggleable to Oldest First
-  const sortedList = [...filteredList].sort((a, b) => {
+  const sortedList = React.useMemo(() => [...filteredList].sort((a, b) => {
     const dtA = `${a.rawDate} ${a.time}`;
     const dtB = `${b.rawDate} ${b.time}`;
     if (dtA !== dtB) {
@@ -430,7 +428,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
     const numA = Number(a.num) || 0;
     const numB = Number(b.num) || 0;
     return sortAscending ? numA - numB : numB - numA;
-  });
+  }), [filteredList, sortAscending]);
 
   const totalTradesCount = sortedList.length;
   const totalPages = Math.max(1, Math.ceil(totalTradesCount / pageSize));
@@ -490,7 +488,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
     if (grossLoss > 0.001) {
       profitFactor = Number((grossProfit / grossLoss).toFixed(2));
     } else if (grossProfit > 0.001) {
-      profitFactor = grossProfit > 100 ? 99.9 : Number(grossProfit.toFixed(2));
+      profitFactor = Infinity;
     } else {
       profitFactor = 0;
     }
@@ -823,7 +821,7 @@ export const JournalView: React.FC<JournalViewProps> = ({
             </div>
           </div>
           <div className="mt-2">
-            <div className="text-2xl font-black text-[#1F1A16] dark:text-[#F0F4F8] leading-none">{perf.profitFactor.toFixed(2)}</div>
+            <div className="text-2xl font-black text-[#1F1A16] dark:text-[#F0F4F8] leading-none">{perf.profitFactor === Infinity ? '∞' : perf.profitFactor.toFixed(2)}</div>
             <div className="text-[10px] text-[#786F66] dark:text-[#94A3B8] mt-1 flex items-center justify-between font-mono">
               <span>Ratio</span>
               <span>{currSymbol}{perf.grossProfit.toFixed(1)} / {currSymbol}{perf.grossLoss.toFixed(1)}</span>
@@ -1919,7 +1917,8 @@ export const JournalView: React.FC<JournalViewProps> = ({
                         if (uid) {
                           finalUrl = await storageApi.uploadScreenshot(uid, `manual_${uuid}_${Date.now()}`, pendingScreenshot);
                         }
-                      } catch (_) {
+                      } catch (error) {
+                        console.warn('Chart upload failed, using the compressed image', error);
                         // Graceful fallback to compressed data URL
                       }
                     }

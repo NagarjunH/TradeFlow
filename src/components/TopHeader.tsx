@@ -20,9 +20,10 @@ import {
   Trash2
 } from 'lucide-react';
 import type { DayStatus } from '../utils/TradingEngine';
-import { DatePickerDropdown, getLocalDateIso } from './DatePickerDropdown';
+import { getLocalDateIso } from '../utils/localDate';
+import { DatePickerDropdown } from './DatePickerDropdown';
 import { HighImpactMarquee } from './HighImpactMarquee';
-import { useTheme } from '../contexts/ThemeContext';
+import { useTheme } from '../contexts/useTheme';
 import { onInstallAvailabilityChange, promptPWAInstall } from '../registerServiceWorker';
 import { getEventsForDate } from '../services/economicCalendarService';
 import { 
@@ -152,7 +153,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
 
   // Notification State
   const [isNotifOpen, setIsNotifOpen] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [readIds, setReadIds] = useState(() => getStoredIds(STORAGE_KEY_READ_NOTIFS));
+  const [dismissedIds, setDismissedIds] = useState(() => getStoredIds(STORAGE_KEY_DISMISSED_NOTIFS));
   const notifRef = useRef<HTMLDivElement>(null);
 
   // Subscribe to PWA install availability
@@ -178,12 +180,10 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   }, [isLiveDate, currentDate, onDateChange]);
 
   // Generate dynamic notifications based on real system state with persistence
-  useEffect(() => {
+  const notifications = React.useMemo(() => {
     const todayEvents = getEventsForDate(currentDate);
     const highImpact = todayEvents.filter((e) => e.impact === 'HIGH');
     const mediumImpact = todayEvents.filter((e) => e.impact === 'MEDIUM');
-    const readIds = getStoredIds(STORAGE_KEY_READ_NOTIFS);
-    const dismissedIds = getStoredIds(STORAGE_KEY_DISMISSED_NOTIFS);
 
     const hasEvents = highImpact.length > 0 || mediumImpact.length > 0;
     const topEvents = [...highImpact, ...mediumImpact];
@@ -255,8 +255,8 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
         read: n.read || readIds.includes(n.id),
       }));
 
-    setNotifications(activeNotifications);
-  }, [currentDate, dayStatus?.status, dayStatus?.remainingR, isDayClosedToday, isSyncing]);
+    return activeNotifications;
+  }, [readIds, dismissedIds, currentDate, dayStatus?.status, dayStatus?.remainingR, isDayClosedToday, isSyncing]);
 
   // Click outside to close notifications popover
   useEffect(() => {
@@ -273,32 +273,17 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const handleMarkAllRead = () => {
-    setNotifications((prev) => {
-      const updated = prev.map((n) => ({ ...n, read: true }));
-      const readIds = getStoredIds(STORAGE_KEY_READ_NOTIFS);
-      const newReadIds = Array.from(new Set([...readIds, ...updated.map((n) => n.id)]));
-      saveStoredIds(STORAGE_KEY_READ_NOTIFS, newReadIds);
-      return updated;
-    });
+  const markRead = (ids: string[]) => {
+    const next = [...new Set([...readIds, ...ids])];
+    setReadIds(next);
+    saveStoredIds(STORAGE_KEY_READ_NOTIFS, next);
   };
-
-  const handleMarkSingleRead = (id: string) => {
-    setNotifications((prev) => {
-      const updated = prev.map((n) => (n.id === id ? { ...n, read: true } : n));
-      const readIds = getStoredIds(STORAGE_KEY_READ_NOTIFS);
-      saveStoredIds(STORAGE_KEY_READ_NOTIFS, [...readIds, id]);
-      return updated;
-    });
-  };
-
+  const handleMarkAllRead = () => markRead(notifications.map(n => n.id));
+  const handleMarkSingleRead = (id: string) => markRead([id]);
   const handleDismissNotification = (id: string) => {
-    setNotifications((prev) => {
-      const updated = prev.filter((n) => n.id !== id);
-      const dismissedIds = getStoredIds(STORAGE_KEY_DISMISSED_NOTIFS);
-      saveStoredIds(STORAGE_KEY_DISMISSED_NOTIFS, [...dismissedIds, id]);
-      return updated;
-    });
+    const next = [...dismissedIds, id];
+    setDismissedIds(next);
+    saveStoredIds(STORAGE_KEY_DISMISSED_NOTIFS, next);
   };
 
   // Format YYYY-MM-DD into "Tue, 17 Nov"

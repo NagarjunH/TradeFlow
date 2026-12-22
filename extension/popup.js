@@ -41,14 +41,12 @@ function clearMsg(el) {
 
 async function findVantageTab() {
   const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (activeTab?.url && activeTab.url.includes('vantagemarkets.com')) {
+  if (activeTab?.url && isBrokerPage(activeTab.url)) {
     return activeTab;
   }
   const tabs = await chrome.tabs.query({});
   return (
-    tabs.find((t) => t.url && t.url.includes('vantagemarkets.com/web-trade')) ||
-    tabs.find((t) => t.url && t.url.includes('secure.vantagemarkets.com')) ||
-    tabs.find((t) => t.url && t.url.includes('vantagemarkets.com'))
+    tabs.find((t) => t.url && isBrokerPage(t.url))
   );
 }
 
@@ -57,11 +55,7 @@ async function findTradeFlowTab() {
   return tabs.find(
     (t) =>
       t.url &&
-      (t.url.includes('localhost:5173') ||
-        t.url.includes('localhost:4173') ||
-        t.url.includes('vercel.app') ||
-        t.url.includes('netlify.app') ||
-        t.url.includes('github.io'))
+      (isTradeFlowPage(t.url))
   );
 }
 
@@ -78,7 +72,8 @@ async function scrapeVantageAllFrames(tabId) {
         target: { tabId, allFrames: true },
         func: () => (typeof window.__tradeflowScrapeVantage === 'function' ? window.__tradeflowScrapeVantage() : null),
       });
-    } catch (_) {
+    } catch {
+      // Cross-origin frames may be unavailable. Retry in the main frame.
       await chrome.scripting.executeScript({
         target: { tabId, allFrames: false },
         files: ['vantage-content.js'],
@@ -130,7 +125,7 @@ async function scrapeVantageAllFrames(tabId) {
     };
   } catch (err) {
     throw new Error(
-      'Extension permissions updated — click Reload (↻) on TradeFlow Vantage Bridge in chrome://extensions, then refresh this Vantage tab.'
+      'Extension permissions updated — click Reload (↻) on TradeFlow Vantage Bridge in chrome://extensions, then refresh this Vantage tab.', { cause: err }
     );
   }
 }
@@ -142,7 +137,7 @@ async function sendToVantageTab(tabId, msg) {
   } catch (err) {
     if (!chrome.scripting?.executeScript) {
       throw new Error(
-        'Extension permissions updated — click Reload (↻) on TradeFlow Vantage Bridge in chrome://extensions, then refresh this Vantage tab.'
+        'Extension permissions updated — click Reload (↻) on TradeFlow Vantage Bridge in chrome://extensions, then refresh this Vantage tab.', { cause: err }
       );
     }
     try {
@@ -150,7 +145,8 @@ async function sendToVantageTab(tabId, msg) {
         target: { tabId, allFrames: true },
         files: ['vantage-content.js'],
       });
-    } catch (_) {
+    } catch {
+      // Cross-origin frames may be unavailable. Retry in the main frame.
       await chrome.scripting.executeScript({
         target: { tabId, allFrames: false },
         files: ['vantage-content.js'],
@@ -268,7 +264,7 @@ async function refreshUI() {
             reloadBtn.addEventListener('click', async () => {
               try {
                 await chrome.tabs.reload(vTab.id);
-              } catch (_) {}
+              } catch (error) { console.warn('[TradeFlow] Could not reload broker tab', error); }
               chrome.runtime.reload();
             });
           }
@@ -308,6 +304,7 @@ autoConnectBtn.addEventListener('click', async () => {
       showMsg(authMsg, 'Please log into TradeFlow in that tab first, then try again.', true);
     }
   } catch (err) {
+    console.warn('TradeFlow tab connection failed', err);
     showMsg(authMsg, 'Refresh your TradeFlow tab once and try again.', true);
   }
 });
@@ -492,3 +489,11 @@ if (snapChartBtn) {
 }
 
 refreshUI();
+
+function isTradeFlowPage(url) {
+  return ["http://localhost:5173/","http://localhost:4173/","https://nagarjunh.github.io/TradeFlow/"].some(prefix => url.startsWith(prefix));
+}
+
+function isBrokerPage(url) {
+  return /^https:\/\/(?:[\w-]+\.)*vantagemarkets\.com\//i.test(url || '');
+}

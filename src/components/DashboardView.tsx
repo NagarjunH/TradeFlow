@@ -1,3 +1,4 @@
+import { averageHoldingTime } from '../utils/vantageParser';
 import React, { useState, useMemo } from 'react';
 import { 
   Wallet, 
@@ -222,8 +223,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
     else if (timeframe === '6M') daysAgo = 180;
     else if (timeframe === '1Y') daysAgo = 365;
 
-    const cutoff = new Date(now.getTime() - daysAgo * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-    return sorted.filter(t => t.date && t.date >= cutoff);
+    const dateKey = (d: Date) => [d.getFullYear(), String(d.getMonth()+1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+    const end = dateKey(now);
+    now.setDate(now.getDate() - daysAgo + 1);
+    const cutoff = dateKey(now);
+    return sorted.filter(t => t.date >= cutoff && t.date <= end);
   }, [trades, timeframe]);
 
   // Equity Curve Points & SVG geometry matching the reference screenshot (Ultra HD Glow)
@@ -246,28 +250,14 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
         baselinePct: 50,
         peakPoint: null as any,
         troughPoint: null as any,
-        yTicks: [
-          { y: 40, label: equityTab === '$ P&L' ? `${currSymbol}${initialCapital + 35}` : '+2.0' },
-          { y: 95, label: equityTab === '$ P&L' ? `${currSymbol}${initialCapital + 25}` : '+1.0' },
-          { y: 150, label: equityTab === '$ P&L' ? `${currSymbol}${initialCapital}` : '0.0' },
-          { y: 205, label: equityTab === '$ P&L' ? `${currSymbol}${initialCapital - 15}` : '-1.0' },
-          { y: 260, label: equityTab === '$ P&L' ? `${currSymbol}${initialCapital - 30}` : '-2.0' },
-        ],
-        xLabels: [
-          { label: 'Oct 1', x: left },
-          { label: 'Oct 7', x: left + 225 },
-          { label: 'Oct 14', x: left + 450 },
-          { label: 'Oct 21', x: left + 675 },
-          { label: 'Oct 31', x: right },
-        ],
+        yTicks: [],
+        xLabels: [],
       };
     }
 
     // Extract values based on active tab
-    let peakEquity = initialCapital;
     const enrichedPoints = rawPoints.map(p => {
-      if (p.equity > peakEquity) peakEquity = p.equity;
-      const ddPct = peakEquity > 0 ? ((peakEquity - p.equity) / peakEquity) * 100 : 0;
+      const ddPct = p.drawdownPercent;
       let val = p.equity;
       if (equityTab === 'R-Multiple') val = p.cumulativeR;
       else if (equityTab === '% Return') val = p.returnPercent;
@@ -357,11 +347,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
     for (let i = 0; i < coords.length; i += step) {
       const pt = coords[i];
       if (pt.date && pt.date !== 'Start') {
-        const d = new Date(pt.date);
+        const d = new Date(pt.date + 'T00:00:00');
         const lbl = isNaN(d.getTime()) ? pt.date : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
         xLabels.push({ label: lbl, x: pt.x });
       } else if (pt.date === 'Start') {
-        const d = trades[0]?.date ? new Date(trades[0].date) : new Date();
+        const d = trades[0]?.date ? new Date(trades[0].date + 'T00:00:00') : new Date();
         const lbl = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
         xLabels.push({ label: lbl, x: pt.x });
       }
@@ -396,10 +386,10 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
 
     let peakEquity = initialCapital;
     let runningEquity = initialCapital;
-    trades.forEach(t => {
+    for (const t of [...trades].sort((a,b) => (a.date + a.time).localeCompare(b.date + b.time))) {
       runningEquity += (t.pnl || 0);
       if (runningEquity > peakEquity) peakEquity = runningEquity;
-    });
+    }
 
     return {
       currentEquity,
@@ -410,31 +400,19 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       highestEquity: peakEquity,
       totalTrades: filteredTradesForCurve.length,
     };
-  }, [initialCapital, perf.netPnl, trades, currentMonthStr, filteredTradesForCurve.length]);
+  }, [initialCapital, perf.currentBalance, perf.netPnl, trades, currentMonthStr, filteredTradesForCurve.length]);
 
   // Quick stats values
   const quickStats = useMemo(() => {
-    const totalCount = trades.length;
-    const wr = Math.round(perf.winRate);
-    const avgR = perf.averageR;
-    const wins = trades.filter((t) => (t.pnl || 0) > 0.001 || ((t.pnl || 0) === 0 && (t.rMultiple || 0) > 0));
-    const losses = trades.filter((t) => (t.pnl || 0) < -0.001 || ((t.pnl || 0) === 0 && (t.rMultiple || 0) < 0));
-    const bigWin = wins.length > 0 ? Math.max(...wins.map((t) => t.rMultiple || 0)) : (perf.bestTrade?.rMultiple || 0);
-    const bigLoss = losses.length > 0 ? Math.min(...losses.map((t) => t.rMultiple || 0)) : (perf.worstTrade && perf.worstTrade.rMultiple < 0 ? perf.worstTrade.rMultiple : 0);
-    const bigWinPnl = wins.length > 0 ? Math.max(...wins.map((t) => t.pnl || 0)) : (perf.bestTrade?.pnl || 0);
-    const bigLossPnl = losses.length > 0 ? Math.min(...losses.map((t) => t.pnl || 0)) : (perf.worstTrade && perf.worstTrade.pnl < 0 ? perf.worstTrade.pnl : 0);
-
+    const period = quickStatsPeriod === 'All Time' ? trades : trades.filter(t => t.date.startsWith(currentMonthStr));
+    const metrics = period === trades ? perf : calculatePerformance(period, settings);
     return {
-      totalTrades: totalCount,
-      winRate: wr,
-      avgR,
-      avgTradeTime: '1h 42m',
-      biggestWin: bigWin,
-      biggestLoss: bigLoss,
-      biggestWinPnl: bigWinPnl,
-      biggestLossPnl: bigLossPnl,
+      ...metrics,
+      avgTradeTime: averageHoldingTime(period),
+      biggestWinPnl: Math.max(0, metrics.bestTrade?.pnl ?? 0),
+      biggestLossPnl: Math.min(0, metrics.worstTrade?.pnl ?? 0),
     };
-  }, [trades, perf]);
+  }, [trades, perf, quickStatsPeriod, settings, currentMonthStr]);
 
   // Monthly Cycle Progress numbers (Current Month)
   const cycleProgress = useMemo(() => {
@@ -789,15 +767,13 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       {/* 1. Greeting Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 pb-1">
         <div className="flex items-center gap-3">
-          <span className="text-3xl select-none" role="img" aria-label="Waving hand">
-            👋
-          </span>
+          <Activity aria-hidden="true" className="size-10 rounded-xl bg-emerald-500/10 p-2 text-emerald-600 dark:text-emerald-400" />
           <div>
             <h1 className="text-xl sm:text-2xl font-black tracking-tight text-[#1F1A16] dark:text-[#F0F4F8]">
               {greeting}
             </h1>
             <p className="text-xs text-[#786F66] dark:text-[#94A3B8] font-medium tracking-tight">
-              Track. Analyze. Improve. Repeat.
+              Account overview and daily limits
             </p>
           </div>
         </div>
@@ -813,7 +789,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       </div>
 
       {/* 2. Today's Trading Status Card (Dynamic on Daily Vantage Trade Basis) */}
-      <div className="bg-[#FAF6EE] dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4 transition-colors">
+      <div className="daily-overview bg-[#FAF6EE] dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4 transition-colors">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#E7E0D6]/60 dark:border-[#242D3D] pb-3">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-[#E8F8EE] dark:bg-[#132A1C] text-[#10B981] flex items-center justify-center border border-[#10B981]/20">
@@ -950,7 +926,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       </div>
 
       {/* 3. Top 6 KPI Metric Cards (Symmetrical Grid with Uniform Height & Width) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4">
         
         {/* Card 1: CURRENT BALANCE */}
         <div className="bg-[#FAF6EE] dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl p-4 sm:p-4.5 shadow-2xs hover:shadow-md hover:border-[#DB9F35]/40 dark:hover:border-[#DB9F35]/30 transition-all duration-200 flex flex-col justify-between min-h-[128px] sm:min-h-[136px]">
@@ -1085,7 +1061,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
           </div>
           <div className="my-2">
             <div className="text-xl sm:text-2xl font-black font-mono text-[#1F1A16] dark:text-[#F0F4F8] tracking-tight truncate leading-tight">
-              {trades.length > 0 ? (perf.profitFactor > 99 ? '∞' : perf.profitFactor.toFixed(2)) : '0.00'}
+              {trades.length > 0 ? (perf.profitFactor === Infinity ? '∞' : perf.profitFactor.toFixed(2)) : '0.00'}
             </div>
           </div>
           <div className="flex items-center justify-between text-[11px] font-mono pt-1.5 border-t border-[#E7E0D6]/60 dark:border-[#242D3D]/80">
@@ -1138,11 +1114,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                   Equity Curve
                 </h3>
                 <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-mono font-bold bg-[#E8F8EE] dark:bg-[#10B981]/10 text-[#15803D] dark:text-[#10B981] border border-[#B7ECC8] dark:border-[#10B981]/30">
-                  4K • RETINA ULTRA-HD
+                  {timeframe}
                 </span>
               </div>
               <p className="text-xs text-[#786F66] dark:text-[#94A3B8] mt-0.5">
-                Cumulative account performance trajectory across all closed positions
+                Closed trades in the selected period
               </p>
             </div>
           </div>
@@ -1230,6 +1206,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
         <div className="relative pt-2 pb-1 w-full overflow-visible z-10">
           <svg 
             className="w-full h-auto block" 
+            role="img" aria-label={"Equity curve · " + equityTab + " · " + filteredTradesForCurve.length + " trades"}
             viewBox="0 0 1000 320" 
             shapeRendering="geometricPrecision" 
             textRendering="geometricPrecision"
@@ -1237,7 +1214,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
             <defs>
               {/* Ultra HD Glow Filter */}
               <filter id="neonGlowUltra" x="-20%" y="-20%" width="140%" height="140%">
-                <feGaussianBlur stdDeviation="3.5" result="coloredBlur" />
+                <feGaussianBlur stdDeviation="1.5" result="coloredBlur" />
                 <feMerge>
                   <feMergeNode in="coloredBlur" />
                   <feMergeNode in="coloredBlur" />
@@ -1602,7 +1579,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
             <div>
               <span className="text-[10px] font-bold text-[#786F66] dark:text-[#94A3B8] block leading-none">Total Trades</span>
               <span className="text-base font-black font-mono mt-1.5 text-[#1F1A16] dark:text-[#F0F4F8] block">
-                {trades.length}
+                {quickStats.totalTrades}
               </span>
             </div>
             <div className="flex items-end gap-0.5 h-4 text-[#10B981]">
@@ -1618,17 +1595,17 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               <span className="text-[10px] font-bold text-[#786F66] dark:text-[#94A3B8] block leading-none">Win Rate</span>
               <div className="flex items-baseline gap-1 mt-1.5">
                 <span className="text-base font-black font-mono text-[#1F1A16] dark:text-[#F0F4F8] leading-none">
-                  {Math.round(perf.winRate)}%
+                  {Math.round(quickStats.winRate)}%
                 </span>
                 <span className="text-[9px] font-mono text-[#786F66] dark:text-[#94A3B8]">
-                  {perf.winningTrades}W/{perf.losingTrades}L
+                  {quickStats.winningTrades}W/{quickStats.losingTrades}L
                 </span>
               </div>
             </div>
             <div className="relative w-7 h-7 shrink-0">
               <svg className="w-7 h-7 -rotate-90" viewBox="0 0 36 36">
                 <path className="text-[#E7E0D6] dark:text-[#242D3D]" stroke="currentColor" strokeWidth="3.5" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                <path className="text-[#10B981]" stroke="currentColor" strokeWidth="3.5" strokeDasharray={`${trades.length > 0 ? perf.winRate : 0}, 100`} strokeLinecap="round" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                <path className="text-[#10B981]" stroke="currentColor" strokeWidth="3.5" strokeDasharray={`${quickStats.totalTrades > 0 ? quickStats.winRate : 0}, 100`} strokeLinecap="round" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
               </svg>
             </div>
           </div>
@@ -1638,9 +1615,9 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
             <div>
               <span className="text-[10px] font-bold text-[#786F66] dark:text-[#94A3B8] block leading-none">Avg R / Trade</span>
               <span className={`text-base font-black font-mono mt-1.5 block ${
-                perf.averageR >= 0 ? 'text-[#10B981]' : 'text-[#DC2626]'
+                quickStats.averageR >= 0 ? 'text-[#10B981]' : 'text-[#DC2626]'
               }`}>
-                {perf.averageR >= 0 ? '+' : ''}{perf.averageR.toFixed(2)}R
+                {quickStats.averageR >= 0 ? '+' : ''}{quickStats.averageR.toFixed(2)}R
               </span>
             </div>
             <div className="flex items-end gap-0.5 h-4">
@@ -1655,7 +1632,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
             <div>
               <span className="text-[10px] font-bold text-[#786F66] dark:text-[#94A3B8] block leading-none">Avg Trade Time</span>
               <span className="text-base font-black font-mono mt-1.5 text-[#1F1A16] dark:text-[#F0F4F8] block">
-                1h 42m
+                {quickStats.avgTradeTime}
               </span>
             </div>
             <div className="w-7 h-7 rounded-full bg-[#FAF2E6] dark:bg-[#1C2331] text-[#DB9F35] flex items-center justify-center">

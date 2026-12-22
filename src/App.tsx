@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import { ThemeProvider } from './contexts/ThemeContext';
-import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { useAuth } from './contexts/useAuth';
+import { AuthProvider } from './contexts/AuthContext';
 import { AuthPage } from './components/AuthPage';
 import { supabase } from './lib/supabase';
 import { tradesApi } from './lib/api/tradesApi';
@@ -11,7 +12,7 @@ import { getDayStatus, calculatePerformance, generateEquityCurve } from './utils
 
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
-import { getLocalDateIso } from './components/DatePickerDropdown';
+import { getLocalDateIso } from './utils/localDate';
 import type { TabType } from './components/Navbar';
 import { DashboardView } from './components/DashboardView';
 
@@ -24,6 +25,7 @@ const NotesView = lazy(() => import('./components/NotesView').then((m) => ({ def
 const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 const EconomicCalendarView = lazy(() => import('./components/EconomicCalendarView').then((m) => ({ default: m.EconomicCalendarView })));
 const QuickTradeModal = lazy(() => import('./components/QuickTradeModal').then((m) => ({ default: m.QuickTradeModal })));
+const TradingRulesView = lazy(() => import('./components/TradingRulesView').then(m => ({ default: m.TradingRulesView })));
 const DailyCloseModal = lazy(() => import('./components/DailyCloseModal').then((m) => ({ default: m.DailyCloseModal })));
 const ImageViewerModal = lazy(() => import('./components/ImageViewerModal').then((m) => ({ default: m.ImageViewerModal })));
 const VantageSyncModal = lazy(() => import('./components/VantageSyncModal').then((m) => ({ default: m.VantageSyncModal })));
@@ -79,67 +81,71 @@ function AppInner() {
   const [trades, setTrades] = useState<Trade[]>([]);
   const [days, setDays] = useState<DayRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
-  const [_isDataLoaded, setIsDataLoaded] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const loadVersion = useRef(0);
   const lastCloudSyncRef = useRef<number>(0);
 
   // Load all data with Stale-While-Revalidate:
   // 1. Instant local read (<50ms)
   // 2. Silent cloud fetch in background (smartly throttled to 45s unless forced)
-  const loadAllData = useCallback(async (force = false) => {
+  const loadAllData = useCallback((force = false, signal?: AbortSignal) => {
+    const version = ++loadVersion.current;
     // Step 1: Fast local read
-    try {
-      const [localTrades, localDays, localSettings] = await Promise.all([
-        tradesApi.getLocal(),
-        dailyApi.getLocal(),
-        settingsApi.getLocal(),
-      ]);
-      if (localTrades.length > 0) setTrades(localTrades);
-      if (localDays.length > 0) setDays(localDays);
-      setSettings(localSettings);
-      setIsDataLoaded(true);
-    } catch (localErr) {
-      console.warn('[TradeFlow] Local cache load warning:', localErr);
-    }
-
-    if (!user) return;
-    if (user.id === '00000000-0000-0000-0000-000000000000') return;
-
-    const now = Date.now();
-    // If recently synced from cloud within 45s, skip redundant roundtrip unless forced
-    if (!force && now - lastCloudSyncRef.current < 45000) {
-      return;
-    }
-
-    // Step 2: Background cloud sync
-    setIsSyncing(true);
-    lastCloudSyncRef.current = now;
-    try {
-      const [tradesRes, daysRes, settingsRes] = await Promise.allSettled([
-        tradesApi.getAll(),
-        dailyApi.getAll(),
-        settingsApi.get(user.id),
-      ]);
-
-      if (tradesRes.status === 'fulfilled' && tradesRes.value) {
-        setTrades(tradesRes.value);
+    return Promise.all([
+      tradesApi.getLocal(),
+      dailyApi.getLocal(),
+      settingsApi.getLocal(),
+    ]).catch(error => {
+      console.warn('[TradeFlow] Local cache load warning:', error);
+      return null;
+    }).then(async local => {
+      if (signal?.aborted || version !== loadVersion.current || !user) return;
+      if (local) {
+        setTrades(local[0]);
+        setDays(local[1]);
+        setSettings(local[2]);
       }
-      if (daysRes.status === 'fulfilled' && daysRes.value) {
-        setDays(daysRes.value);
+      if (user.id === '00000000-0000-0000-0000-000000000000') return;
+
+      const now = Date.now();
+      // If recently synced from cloud within 45s, skip redundant roundtrip unless forced
+      if (!force && now - lastCloudSyncRef.current < 45000) {
+        setIsSyncing(false);
+        return;
       }
-      if (settingsRes.status === 'fulfilled' && settingsRes.value) {
-        setSettings(settingsRes.value);
+
+      // Step 2: Background cloud sync
+      setIsSyncing(true);
+      lastCloudSyncRef.current = now;
+      try {
+        const [tradesRes, daysRes, settingsRes] = await Promise.allSettled([
+          tradesApi.getAll(),
+          dailyApi.getAll(),
+          settingsApi.get(user.id),
+        ]);
+
+        if (signal?.aborted || loadVersion.current !== version) return;
+        if (tradesRes.status === 'fulfilled' && tradesRes.value) {
+          setTrades(tradesRes.value);
+        }
+        if (daysRes.status === 'fulfilled' && daysRes.value) {
+          setDays(daysRes.value);
+        }
+        if (settingsRes.status === 'fulfilled' && settingsRes.value) {
+          setSettings(settingsRes.value);
+        }
+      } catch (err) {
+        console.error('[TradeFlow] Cloud sync warning:', err);
+      } finally {
+        if (!signal?.aborted && version === loadVersion.current) setIsSyncing(false);
       }
-    } catch (err) {
-      console.error('[TradeFlow] Cloud sync warning:', err);
-    } finally {
-      setIsDataLoaded(true);
-      setIsSyncing(false);
-    }
+    });
   }, [user]);
 
   useEffect(() => {
-    loadAllData(true);
+    const controller = new AbortController();
+    void loadAllData(true, controller.signal);
+    return () => controller.abort();
   }, [loadAllData]);
 
   useEffect(() => {
@@ -148,7 +154,7 @@ function AppInner() {
     };
     window.addEventListener('tradeflow:broker-synced', handleBrokerSync);
 
-    if (!user?.id) {
+    if (!user?.id || user.id === '00000000-0000-0000-0000-000000000000') {
       return () => {
         window.removeEventListener('tradeflow:broker-synced', handleBrokerSync);
       };
@@ -188,6 +194,8 @@ function AppInner() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
         (e.key === 'n' || e.key === 'N') &&
+        !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat &&
+        !(e.target instanceof HTMLElement && e.target.isContentEditable) &&
         !isQuickTradeOpen &&
         !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)
       ) {
@@ -226,6 +234,8 @@ function AppInner() {
       }
     } catch (err) {
       console.error('[TradeFlow] Failed to delete trade:', err);
+      await loadAllData(true);
+      window.alert('Trade delete failed. Check your connection and retry.');
     }
   };
 
@@ -241,6 +251,8 @@ function AppInner() {
       await tradesApi.update(uuid, updates);
     } catch (err) {
       console.error('[TradeFlow] Failed to update trade:', err);
+      await loadAllData(true);
+      window.alert('Trade update failed. Check your connection and retry.');
     }
   };
 
@@ -392,6 +404,13 @@ function AppInner() {
               </div>
             )}
 
+            {currentTab === 'rules' && (
+              <TradingRulesView key={systemDate} currentDate={systemDate} trades={trades} days={days}
+                settings={settings} userId={user?.id} onRefresh={loadAllData}
+                onDateChange={date => { setSystemDate(date); setIsManualDateSelected(true); }}
+                onOpenDailyClose={() => setIsDailyCloseOpen(true)} />
+            )}
+
             {currentTab === 'calendar' && (
               <EconomicCalendarView
                 selectedDate={systemDate}
@@ -406,8 +425,9 @@ function AppInner() {
 
             {currentTab === 'settings' && (
               <SettingsView
+                trades={trades} days={days}
                 settings={settings}
-                onSettingsUpdated={loadAllData}
+                onSettingsUpdated={() => loadAllData(true)}
                 userId={user?.id}
                 userEmail={user?.email}
                 onOpenVantageSync={() => setIsVantageSyncOpen(true)}
@@ -421,6 +441,7 @@ function AppInner() {
       <Suspense fallback={null}>
         {isQuickTradeOpen && (
           <QuickTradeModal
+            key={editTrade?.id ?? "new"}
             isOpen={isQuickTradeOpen}
             onClose={() => {
               setIsQuickTradeOpen(false);
@@ -472,7 +493,7 @@ function AppInner() {
             trades={trades}
             userId={user?.id || '00000000-0000-0000-0000-000000000000'}
             settings={settings}
-            onSyncComplete={loadAllData}
+            onSyncComplete={() => loadAllData(true)}
           />
         )}
       </Suspense>
@@ -507,7 +528,7 @@ function AuthGate() {
 
   return (
     <>
-      {!user ? <AuthPage /> : <AppInner />}
+      {!user ? <AuthPage /> : <AppInner key={user.id} />}
       {isPasswordRecovery && (
         <SetNewPasswordModal onClose={() => setIsPasswordRecovery(false)} />
       )}

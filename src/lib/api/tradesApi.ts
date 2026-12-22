@@ -1,9 +1,10 @@
+import { brokerIndex } from '../../utils/brokerIndex';
 // ============================================================
 // TradeFlow — Supabase Trade API
 // Replaces: db.trades.add / update / toArray from Dexie
 // ============================================================
 import { supabase } from '../supabase';
-import { db, type Trade } from '../../db/db';
+import { db as activeDb, LOCAL_ID, type Trade } from '../../db/db';
 
 /** Extract custom HTF context, Session, Outcome, Ticket ID, Broker, and Execution metadata embedded in notes */
 function parseMetadataFromNotes(notes?: string | null): {
@@ -375,9 +376,30 @@ function tradeToRow(trade: Omit<Trade, 'id'>, userId: string) {
   };
 }
 
+
+const refreshVersions = new WeakMap<typeof activeDb, number>();
+
+async function readCloudTrades() {
+  const trades: Trade[] = [];
+  const page = 500;
+  for (;;) {
+    const { data, error, count } = await supabase.from('trades')
+      .select('*', { count: 'exact' })
+      .order('trade_number').order('trade_date').order('created_at').order('id')
+      .range(trades.length, trades.length + page - 1);
+    if (error) throw error;
+    if (!data || count == null || (!data.length && trades.length < count)) {
+      throw new Error('Incomplete trade history');
+    }
+    trades.push(...data.map(rowToTrade));
+    if (trades.length >= count) return trades;
+  }
+}
+
 export const tradesApi = {
   /** Read immediately from local Dexie (<50ms) */
   async getLocal(): Promise<Trade[]> {
+    const db = activeDb;
     try {
       return await db.trades.orderBy('tradeNumber').toArray();
     } catch {
@@ -387,36 +409,22 @@ export const tradesApi = {
 
   /** Fetch all trades for the current user from cloud, syncing with local Dexie */
   async getAll(): Promise<Trade[]> {
+    const db = activeDb;
     try {
-      const { data, error } = await supabase
-        .from('trades')
-        .select('*')
-        .order('trade_number', { ascending: true })
-        .order('trade_date', { ascending: true })
-        .order('created_at', { ascending: true });
-
-      if (!error && Array.isArray(data)) {
-        const mapped = data.map(rowToTrade);
-        try {
-          // Preserve any unsynced local trades so they are never lost on cloud refresh
-          const existingLocal = await db.trades.toArray().catch(() => []);
-          const unsynced = existingLocal.filter(
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (local) => !(local as any)._uuid && !mapped.some((m) => m.tradeNumber === local.tradeNumber && m.date === local.date)
-          );
-
-          await db.trades.clear();
-          if (mapped.length > 0) {
-            await db.trades.bulkPut(mapped);
-          }
-          if (unsynced.length > 0) {
-            await db.trades.bulkAdd(unsynced);
-          }
-          return [...mapped, ...unsynced];
-        } catch (_) {
-          return mapped;
-        }
-      }
+      const version = (refreshVersions.get(db) ?? 0) + 1;
+      refreshVersions.set(db, version);
+      const mapped = await readCloudTrades();
+      if (db !== activeDb || refreshVersions.get(db) !== version) return mapped;
+      return await db.transaction("rw", db.trades, async () => {
+        const local = await db.trades.toArray();
+        const unsynced = local.filter(t => !('_uuid' in t && t._uuid));
+        await db.trades.clear();
+        await db.trades.bulkPut([...mapped, ...unsynced]);
+        return [...mapped, ...unsynced];
+      }).catch(error => {
+        console.error('Could not refresh trade cache', error);
+        return mapped;
+      });
     } catch (cloudErr) {
       console.warn('[tradesApi] Cloud getAll failed, falling back to local DB:', cloudErr);
     }
@@ -427,6 +435,11 @@ export const tradesApi = {
 
   /** Create a new trade, returns the created Trade with id */
   async create(trade: Omit<Trade, 'id'>, userId: string): Promise<Trade> {
+    const db = activeDb;
+    if (userId === LOCAL_ID) {
+      const id = await db.trades.add(trade as Trade);
+      return { ...trade, id };
+    }
     // 1. Ensure user profile exists to satisfy foreign key constraint if valid user UUID
     if (userId && userId !== '00000000-0000-0000-0000-000000000000') {
       try {
@@ -460,18 +473,9 @@ export const tradesApi = {
         .insert(row as never)
         .select();
 
-      if (error) {
-        console.warn('[tradesApi] Insert with select failed, trying plain insert:', error.message);
-        const plainRes = await supabase.from('trades').insert(row as never);
-        if (plainRes.error) {
-          throw plainRes.error;
-        }
-        createdRow = row;
-      } else if (Array.isArray(data) && data.length > 0) {
-        createdRow = data[0];
-      } else {
-        createdRow = row;
-      }
+      if (error) throw error;
+      if (!data?.length) throw new Error('No trade returned');
+      createdRow = data[0];
     } catch (cloudErr: unknown) {
       console.warn('[tradesApi] Supabase cloud insert failed, saving locally into IndexedDB fallback:', cloudErr);
       const localId = await db.trades.add({ ...trade } as Trade);
@@ -479,12 +483,13 @@ export const tradesApi = {
     }
 
     const tradeObj = rowToTrade(createdRow || row);
-    try { await db.trades.put(tradeObj); } catch (_) {}
+    try { await db.trades.put(tradeObj); } catch (error) { console.error('Trade saved remotely, cache write failed', error); }
     return tradeObj;
   },
 
   /** Update an existing trade by UUID */
   async update(uuid: string, updates: Partial<Trade>): Promise<void> {
+    const db = activeDb;
     const partial: Record<string, unknown> = {};
     if (updates.tradeNumber !== undefined) partial.trade_number = updates.tradeNumber;
     if (updates.date !== undefined) partial.trade_date = updates.date;
@@ -558,7 +563,7 @@ export const tradesApi = {
           if (existingSess === undefined) existingSess = existingLocal.session;
           if (existingOutcome === undefined) existingOutcome = existingLocal.tradeSuccessRate;
         }
-      } catch (_) {}
+      } catch (error) { console.error('Trade cache error', error); throw error; }
 
       partial.notes = formatNotesWithMetadata(
         existingBaseNotes,
@@ -579,10 +584,9 @@ export const tradesApi = {
     }
     partial.updated_at = new Date().toISOString();
 
-    try {
-      await supabase.from('trades').update(partial as never).eq('id', uuid);
-    } catch (err) {
-      console.warn('[tradesApi] Cloud update warning:', err);
+    if (!/^[0-9]+$/.test(uuid)) {
+      const { error } = await supabase.from('trades').update(partial as never).eq('id', uuid).select('id').single();
+      if (error) throw error;
     }
 
     try {
@@ -592,15 +596,15 @@ export const tradesApi = {
       if (match?.id) {
         await db.trades.update(match.id, updates);
       }
-    } catch (_) {}
+    } catch (error) { console.error('Trade cache error', error); throw error; }
   },
 
   /** Delete a trade by UUID */
   async delete(uuid: string): Promise<void> {
-    try {
-      await supabase.from('trades').delete().eq('id', uuid);
-    } catch (err) {
-      console.warn('[tradesApi] Cloud delete warning:', err);
+    const db = activeDb;
+    if (!/^[0-9]+$/.test(uuid)) {
+      const { error } = await supabase.from('trades').delete().eq('id', uuid).select('id').single();
+      if (error) throw error;
     }
 
     try {
@@ -610,36 +614,28 @@ export const tradesApi = {
       if (match?.id) {
         await db.trades.delete(match.id);
       }
-    } catch (_) {}
+    } catch (error) { console.error('Trade cache error', error); throw error; }
   },
 
   /** Bulk-import broker trades with strict deduplication by brokerTicketId & trade signature */
   async importBrokerTrades(
     incoming: Omit<Trade, 'id' | 'tradeNumber'>[],
     userId: string
-  ): Promise<{ inserted: Trade[]; skipped: number }> {
-    const existing = await this.getAll();
-    const existingTickets = new Set(
-      existing.map((t) => t.brokerTicketId).filter(Boolean) as string[]
-    );
-    const existingSignatures = new Set(
-      existing.map(
-        (t) =>
-          `${t.date}_${t.time}_${(t.pair || '').replace('/', '')}_${t.order}_${Number(t.lotSize).toFixed(2)}_${Number(t.pnl).toFixed(2)}`
-      )
-    );
-
+  ): Promise<{ inserted: Omit<Trade, "id">[]; skipped: number }> {
+    const cache = activeDb;
+    const local = await cache.trades.toArray();
+    const existing = userId === LOCAL_ID ? local : [...await readCloudTrades(), ...local.filter(t => !('_uuid' in t && t._uuid))];
+    const index = brokerIndex(existing);
     const validNums = existing
       .map((t) => Number(t.tradeNumber))
       .filter((n) => !isNaN(n) && isFinite(n));
     let nextNum = validNums.length > 0 ? Math.max(...validNums) + 1 : 1;
 
-    const inserted: Trade[] = [];
+    const pending: Omit<Trade, 'id'>[] = [];
     let skipped = 0;
 
     for (const item of incoming) {
-      const sig = `${item.date}_${item.time}_${(item.pair || '').replace('/', '')}_${item.order}_${Number(item.lotSize).toFixed(2)}_${Number(item.pnl).toFixed(2)}`;
-      if ((item.brokerTicketId && existingTickets.has(item.brokerTicketId)) || existingSignatures.has(sig)) {
+      if (index.has(item)) {
         skipped++;
         continue;
       }
@@ -649,13 +645,22 @@ export const tradesApi = {
         tradeNumber: nextNum++,
       };
 
-      const saved = await this.create(fullTrade, userId);
-      inserted.push(saved);
-      if (item.brokerTicketId) existingTickets.add(item.brokerTicketId);
-      existingSignatures.add(sig);
+      pending.push(fullTrade);
+      index.add(item);
     }
 
-    return { inserted, skipped };
+    if (!pending.length) return { inserted: [], skipped };
+    if (cache !== activeDb) throw new Error('Account changed during import');
+    if (userId === LOCAL_ID) {
+      return cache.transaction('rw', cache.trades, async () => {
+        const ids = await cache.trades.bulkAdd(pending as Trade[], { allKeys: true });
+        return { inserted: pending.map((t, i) => ({ ...t, id: ids[i] })), skipped };
+      });
+    }
+    const { error } = await supabase.from('trades').insert(pending.map(t => tradeToRow(t, userId)) as never);
+    if (error) throw new Error(error.message);
+    if (cache === activeDb) await this.getAll();
+    return { inserted: pending, skipped };
   },
 
   /** Replace all trades with a fresh, clean set of trades (chronological #1..N, completely chart-free) */
@@ -663,37 +668,28 @@ export const tradesApi = {
     incoming: Omit<Trade, 'id' | 'tradeNumber'>[],
     userId: string
   ): Promise<{ inserted: Trade[] }> {
-    // 1. Clear existing trades from Supabase
-    if (userId) {
-      try {
-        await supabase.from('trades').delete().eq('user_id', userId);
-      } catch (err) {
-        console.warn('[tradesApi] Cloud delete all warning:', err);
-      }
+    const db = activeDb;
+    if (!incoming.length) throw new Error('Empty replacement refused');
+    const ordered = [...incoming].sort((a, b) =>
+      (a.date + a.time).localeCompare(b.date + b.time)
+    ).map((trade, i) => ({ ...trade, tradeNumber: i + 1 }));
+
+    if (userId === LOCAL_ID) {
+      return db.transaction('rw', db.trades, async () => {
+        await db.trades.clear();
+        await db.trades.bulkAdd(ordered as Trade[]);
+        return { inserted: await db.trades.orderBy('tradeNumber').toArray() };
+      });
     }
 
-    // 2. Clear local Dexie
-    try {
-      await db.trades.clear();
-    } catch (_) {}
-
-    // 3. Chronologically sort incoming trades (oldest close time first)
-    const chronological = [...incoming].sort((a, b) =>
-      `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`)
-    );
-
-    // 4. Insert each with proper chronological tradeNumber 1..N
-    const inserted: Trade[] = [];
-    for (let i = 0; i < chronological.length; i++) {
-      const item = chronological[i];
-      const fullTrade: Omit<Trade, 'id'> = {
-        ...item,
-        tradeNumber: i + 1,
-      };
-      const saved = await this.create(fullTrade, userId);
-      inserted.push(saved);
+    const local = await db.trades.toArray();
+    if (local.some(t => !('_uuid' in t && t._uuid))) {
+      throw new Error('Back up and reconcile unsynced local trades before replacing history.');
     }
-
-    return { inserted };
+    const rows = ordered.map(t => tradeToRow(t, userId));
+    const { error } = await supabase.rpc('replace_trade_history', { rows } as never);
+    if (error) throw new Error(error.message);
+    if (db !== activeDb) throw new Error('Account changed after replacement. Refresh to verify history.');
+    return { inserted: await this.getAll() };
   },
 };

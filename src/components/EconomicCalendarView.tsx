@@ -20,7 +20,8 @@ import {
   getEventSummary, 
   getFeaturedHistoricalSessions
 } from '../services/economicCalendarService';
-import { DatePickerDropdown, getLocalDateIso } from './DatePickerDropdown';
+import { getLocalDateIso } from '../utils/localDate';
+import { DatePickerDropdown } from './DatePickerDropdown';
 
 interface EconomicCalendarViewProps {
   selectedDate: string; // YYYY-MM-DD

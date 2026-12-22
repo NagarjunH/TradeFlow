@@ -1,3 +1,4 @@
+import { getLocalDateIso } from '../utils/localDate';
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   X, 
@@ -48,29 +49,26 @@ export const QuickTradeModal: React.FC<QuickTradeModalProps> = ({
 }) => {
   const [showRiskCalc, setShowRiskCalc] = useState(false);
 
-  const todayStr = new Date().toISOString().split('T')[0];
-  const [date, setDate] = useState(initialDate || todayStr);
-  const [time, setTime] = useState(new Date().toTimeString().slice(0, 5));
-  const [pair, setPair] = useState('XAU/USD');
-  const [order, setOrder] = useState<'BUY' | 'SELL'>('BUY');
-  const [lotSize, setLotSize] = useState<number>(settings.defaultLot || 0.01);
-  const [entryPrice, setEntryPrice] = useState<string>('');
-  const [slPrice, setSlPrice] = useState<string>('');
-  const [tpPrice, setTpPrice] = useState<string>('');
+  const [date, setDate] = useState(() => editTrade?.date ?? (initialDate || getLocalDateIso()));
+  const [time] = useState(() => editTrade ? (editTrade.time || '12:00') : new Date().toTimeString().slice(0, 5));
+  const [pair, setPair] = useState(editTrade?.pair ?? (settings.defaultPair || 'XAU/USD'));
+  const [order, setOrder] = useState<'BUY' | 'SELL'>(editTrade?.order ?? 'BUY');
+  const [lotSize, setLotSize] = useState<number>(editTrade?.lotSize ?? (settings.defaultLot || 0.01));
+  const [entryPrice, setEntryPrice] = useState<string>(editTrade?.entryPrice?.toString() || '');
+  const [slPrice, setSlPrice] = useState<string>(editTrade?.slPrice?.toString() || '');
   
-  const [rMultiple, setRMultiple] = useState<number>(0);
-  const [riskReward, setRiskReward] = useState<string>('');
-  const [pnl, setPnl] = useState<string>('');
+  const [riskReward, setRiskReward] = useState<string>(editTrade ? (editTrade.riskReward || (editTrade.rMultiple ? `1:${Math.abs(editTrade.rMultiple)}` : '')) : '');
+  const [pnl, setPnl] = useState<string>(editTrade?.pnl?.toString() ?? '');
 
-  const [exitType, setExitType] = useState<ExitType>('MANUAL_EXIT');
-  const [tradeSuccessRate, setTradeSuccessRate] = useState<string>('');
-  const [exitReason, setExitReason] = useState<string>('');
-  const [execution, setExecution] = useState<'CLEAN' | 'VIOLATION'>('CLEAN');
-  const [violationReason, setViolationReason] = useState<ViolationType>('None');
+  const [exitType, setExitType] = useState<ExitType>(editTrade?.exitType || 'MANUAL_EXIT');
+  const [tradeSuccessRate, setTradeSuccessRate] = useState<string>(editTrade?.tradeSuccessRate || '');
+  const [exitReason, setExitReason] = useState<string>(editTrade?.exitReason || editTrade?.notes || '');
+  const [execution, setExecution] = useState<'CLEAN' | 'VIOLATION'>(editTrade?.execution || 'CLEAN');
+  const [violationReason, setViolationReason] = useState<ViolationType>(editTrade?.violationReason || 'None');
 
-  const [session, setSession] = useState<'Tokyo' | 'London' | 'New York' | 'London/NY Overlap' | string>('Tokyo');
+  const [session, setSession] = useState<'Tokyo' | 'London' | 'New York' | 'London/NY Overlap' | string>(editTrade?.session === 'Asian' ? 'Tokyo' : (editTrade?.session || 'Tokyo'));
 
-  const [chartScreenshot, setChartScreenshot] = useState<string>('');
+  const [chartScreenshot, setChartScreenshot] = useState<string>(editTrade?.chartScreenshot || '');
   const [overrideReason, setOverrideReason] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -115,45 +113,6 @@ export const QuickTradeModal: React.FC<QuickTradeModalProps> = ({
     };
     reader.readAsDataURL(file);
   };
-
-  useEffect(() => {
-    if (editTrade) {
-      setDate(editTrade.date);
-      setTime(editTrade.time || '12:00');
-      setPair(editTrade.pair);
-      setOrder(editTrade.order);
-      setLotSize(editTrade.lotSize);
-      setEntryPrice(editTrade.entryPrice?.toString() || '');
-      setSlPrice(editTrade.slPrice?.toString() || '');
-      setTpPrice(editTrade.tpPrice?.toString() || '');
-      setRMultiple(editTrade.rMultiple ?? 0);
-      setRiskReward(editTrade.riskReward || (editTrade.rMultiple ? `1:${Math.abs(editTrade.rMultiple)}` : ''));
-      setPnl(editTrade.pnl != null ? editTrade.pnl.toString() : '');
-      setExitType(editTrade.exitType || 'MANUAL_EXIT');
-      setTradeSuccessRate(editTrade.tradeSuccessRate || '');
-      setExitReason(editTrade.exitReason || editTrade.notes || '');
-      setExecution(editTrade.execution || 'CLEAN');
-      setViolationReason(editTrade.violationReason || 'None');
-      setSession(editTrade.session === 'Asian' ? 'Tokyo' : (editTrade.session || 'Tokyo'));
-      setChartScreenshot(editTrade.chartScreenshot || '');
-    } else {
-      setDate(initialDate || new Date().toISOString().split('T')[0]);
-      setTime(new Date().toTimeString().slice(0, 5));
-      setPair(settings.defaultPair || 'XAU/USD');
-      setOrder('BUY');
-      setLotSize(settings.defaultLot || 0.01);
-      setRMultiple(0);
-      setRiskReward('');
-      setPnl('');
-      setExitType('MANUAL_EXIT');
-      setTradeSuccessRate('');
-      setExitReason('');
-      setExecution('CLEAN');
-      setViolationReason('None');
-      setSession('Tokyo');
-      setChartScreenshot('');
-    }
-  }, [editTrade, isOpen, settings]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -207,7 +166,9 @@ export const QuickTradeModal: React.FC<QuickTradeModalProps> = ({
             ? 'VIOLATION'
             : 'MANAGEABLE_MISTAKE';
 
-      let numPnl = parseFloat(pnl) || 0;
+      if (!pnl.trim() || !Number.isFinite(Number(pnl))) throw new Error('Enter a valid P&L, including zero for breakeven.');
+      if (!Number.isFinite(lotSize) || lotSize <= 0) throw new Error('Lot size must be positive.');
+      let numPnl = Number(pnl);
       const validNumbers = trades
         .map((t) => Number(t.tradeNumber))
         .filter((n) => !isNaN(n) && isFinite(n));
@@ -233,14 +194,9 @@ export const QuickTradeModal: React.FC<QuickTradeModalProps> = ({
       let ratioVal = 1.0;
       const cleanRr = riskReward.trim();
       if (cleanRr) {
-        if (cleanRr.includes(':')) {
-          const parts = cleanRr.split(':');
-          const parsed = parseFloat(parts[1] || parts[0]);
-          if (!isNaN(parsed) && parsed > 0) ratioVal = parsed;
-        } else {
-          const parsed = parseFloat(cleanRr);
-          if (!isNaN(parsed) && parsed > 0) ratioVal = parsed;
-        }
+        const parts = cleanRr.split(':').map(Number);
+        if (parts.length > 2 || !parts.every(n => Number.isFinite(n) && n > 0)) throw new Error('Enter a positive risk/reward ratio such as 1:2.');
+        ratioVal = parts.length === 2 ? parts[1] / parts[0] : parts[0];
       }
 
       let calculatedR = 0;
@@ -263,7 +219,7 @@ export const QuickTradeModal: React.FC<QuickTradeModalProps> = ({
         lotSize: Number(lotSize) || 0.01,
         entryPrice: entryPrice ? parseFloat(entryPrice) : undefined,
         slPrice: slPrice ? parseFloat(slPrice) : undefined,
-        tpPrice: tpPrice ? parseFloat(tpPrice) : undefined,
+        tpPrice: editTrade?.tpPrice,
         pnl: numPnl,
         rMultiple: calculatedR,
         riskReward: formattedRr,
@@ -288,8 +244,8 @@ export const QuickTradeModal: React.FC<QuickTradeModalProps> = ({
         updatedAt: new Date().toISOString(),
       };
 
-      if (editTrade && (editTrade as Trade & { _uuid?: string })._uuid) {
-        const uuid = (editTrade as Trade & { _uuid?: string })._uuid!;
+      if (editTrade?.id != null) {
+        const uuid = (editTrade as Trade & { _uuid?: string })._uuid ?? String(editTrade.id);
         await tradesApi.update(uuid, tradeData);
         onTradesChange?.((prev) => prev.map((t) => ((t as Trade & { _uuid?: string })._uuid === uuid || t.id === editTrade.id) ? { ...t, ...tradeData } : t));
         if (userId) {
@@ -297,14 +253,16 @@ export const QuickTradeModal: React.FC<QuickTradeModalProps> = ({
             userId,
             'UPDATE',
             `Edited trade #${editTrade.tradeNumber}. New PnL: ${numPnl}, Quality: ${tradeQuality}`,
-            uuid
+            /^[0-9]+$/.test(uuid) ? undefined : uuid
           );
         }
       } else {
         const created = await tradesApi.create(tradeData, effectiveUserId);
         const createdUuid = (created as Trade & { _uuid?: string })._uuid;
         onTradesChange?.((prev) => [...prev.filter((t) => t.id !== created.id), created]);
-        if (userId) {
+        if (userId && userId !== '00000000-0000-0000-0000-000000000000' && !createdUuid) {
+          window.alert('Saved only on this device. Check cloud history before retrying.');
+        } else if (userId) {
           if (isLockedOut && overrideReason) {
             await auditApi.add(
               userId,
@@ -316,7 +274,7 @@ export const QuickTradeModal: React.FC<QuickTradeModalProps> = ({
             await auditApi.add(
               userId,
               'CREATE',
-              `Created trade #${nextTradeNumber} (${order} ${pair} ${rMultiple}R)`,
+              `Created trade #${nextTradeNumber} (${order} ${pair} ${calculatedR}R)`,
               createdUuid
             );
           }

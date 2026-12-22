@@ -1,3 +1,4 @@
+import { brokerIndex } from '../utils/brokerIndex';
 import React, { useState, useMemo } from 'react';
 import {
   X,
@@ -37,7 +38,7 @@ export const VantageSyncModal: React.FC<VantageSyncModalProps> = ({
   const [activeTab, setActiveTab] = useState<'extension' | 'paste'>('paste');
   const [rawText, setRawText] = useState<string>('');
   const [convertUtcToLocal, setConvertUtcToLocal] = useState<boolean>(true);
-  const [replaceMode, setReplaceMode] = useState<boolean>(true);
+  const [replaceMode, setReplaceMode] = useState<boolean>(false);
   const [isImporting, setIsImporting] = useState<boolean>(false);
   const [importResult, setImportResult] = useState<{
     type: 'success' | 'error';
@@ -46,28 +47,15 @@ export const VantageSyncModal: React.FC<VantageSyncModalProps> = ({
 
   const currSymbol = settings?.currency === 'USD' ? '$' : '₹';
 
-  const existingTickets = useMemo(() => {
-    return new Set(trades.map((t) => t.brokerTicketId).filter(Boolean) as string[]);
-  }, [trades]);
-
-  const existingSignatures = useMemo(() => {
-    return new Set(
-      trades.map(
-        (t) =>
-          `${t.date}_${t.time}_${(t.pair || '').replace('/', '').toUpperCase()}_${t.order}_${Number(t.lotSize).toFixed(2)}_${Number(t.pnl).toFixed(2)}`
-      )
-    );
-  }, [trades]);
+  const existing = useMemo(() => brokerIndex(trades), [trades]);
 
   const parsedPreview = useMemo(() => {
     const items = parseVantageHistoryText(rawText, convertUtcToLocal);
     return items.map((item) => {
-      const sig = `${item.date}_${item.time}_${item.pair.replace('/', '').toUpperCase()}_${item.order}_${item.lotSize.toFixed(2)}_${item.netPnl.toFixed(2)}`;
-      const isDuplicate =
-        existingTickets.has(item.brokerTicketId) || existingSignatures.has(sig);
+      const isDuplicate = existing.has(item);
       return { ...item, isDuplicate };
     });
-  }, [rawText, convertUtcToLocal, existingTickets, existingSignatures]);
+  }, [rawText, convertUtcToLocal, existing]);
 
   const newTradesCount = parsedPreview.filter((p) => !p.isDuplicate).length;
   const vantageSyncedCount = useMemo(
@@ -98,6 +86,7 @@ export const VantageSyncModal: React.FC<VantageSyncModalProps> = ({
 
   const handleImport = async () => {
     if (parsedPreview.length === 0) return;
+    if (isImporting || (replaceMode && !window.confirm('Replace your entire trade history, including notes and chart links, with ' + parsedPreview.length + ' rows? This cannot be undone.'))) return;
     setIsImporting(true);
     setImportResult(null);
 
@@ -220,7 +209,7 @@ export const VantageSyncModal: React.FC<VantageSyncModalProps> = ({
                       onChange={(e) => setConvertUtcToLocal(e.target.checked)}
                       className="rounded accent-[#10B981]"
                     />
-                    Convert Vantage Time (UTC+2) to Local Time (IST)
+                    Convert Vantage Time (UTC+2) to browser local time
                   </label>
                   <label className="flex items-center gap-2 text-xs font-bold text-[#DB9F35] cursor-pointer">
                     <input
@@ -229,7 +218,7 @@ export const VantageSyncModal: React.FC<VantageSyncModalProps> = ({
                       onChange={(e) => setReplaceMode(e.target.checked)}
                       className="rounded accent-[#DB9F35]"
                     />
-                    Clean Replace: Wipe old partial trades &amp; re-number #1..N (No charts)
+                    Replace all trades, notes and chart links
                   </label>
                 </div>
 
@@ -238,7 +227,7 @@ export const VantageSyncModal: React.FC<VantageSyncModalProps> = ({
                     type="button"
                     onClick={() => {
                       setRawText(OFFICIAL_VANTAGE_CSV);
-                      setReplaceMode(true);
+                      setReplaceMode(false);
                       setImportResult(null);
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FAF2E6] dark:bg-[#1C2331] hover:bg-[#F2ECE0] dark:hover:bg-[#252E40] text-xs font-bold text-[#9B671B] dark:text-[#F3D784] border border-[#E7E0D6] dark:border-[#242D3D] cursor-pointer transition-colors"

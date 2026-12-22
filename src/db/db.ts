@@ -99,8 +99,8 @@ export class NHTradersDatabase extends Dexie {
   settings!: Table<AppSettings, string>;
   auditLogs!: Table<AuditLog, number>;
 
-  constructor() {
-    super('NHTradersDB');
+  constructor(name = 'NHTradersDB') {
+    super(name);
     this.version(1).stores({
       trades: '++id, tradeNumber, date, pair, order, execution, emotion, exitType, rMultiple',
       days: 'date, cycleDay, isNoTradeDay',
@@ -110,7 +110,16 @@ export class NHTradersDatabase extends Dexie {
   }
 }
 
-export const db = new NHTradersDatabase();
+export const LOCAL_ID = '00000000-0000-0000-0000-000000000000';
+export let db = new NHTradersDatabase();
+
+// Keep the original database for local mode. Never assign legacy data to a cloud account.
+export function selectAccountCache(userId?: string) {
+  const name = userId && userId !== LOCAL_ID ? 'TradeFlow-' + userId : 'NHTradersDB';
+  if (db.name === name) return;
+  db.close();
+  db = new NHTradersDatabase(name);
+}
 
 export const defaultSettings: AppSettings = {
   id: 'settings',

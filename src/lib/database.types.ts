@@ -34,6 +34,7 @@ export interface Database {
         Row: {
           user_id: string;
           risk_per_trade: number;
+          daily_trades_limit: number;
           daily_loss_limit_r: number;
           max_open_trades: number;
           protection_mode: string;
@@ -45,6 +46,7 @@ export interface Database {
         Insert: {
           user_id: string;
           risk_per_trade?: number;
+          daily_trades_limit?: number;
           daily_loss_limit_r?: number;
           max_open_trades?: number;
           protection_mode?: string;
@@ -55,6 +57,7 @@ export interface Database {
         };
         Update: {
           risk_per_trade?: number;
+          daily_trades_limit?: number;
           daily_loss_limit_r?: number;
           max_open_trades?: number;
           protection_mode?: string;

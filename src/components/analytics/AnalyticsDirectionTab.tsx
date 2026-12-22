@@ -86,7 +86,7 @@ export const AnalyticsDirectionTab: React.FC<AnalyticsDirectionTabProps> = ({
             <div className="p-3 rounded-xl bg-white dark:bg-[#1C2331] border border-[#E7E0D6] dark:border-[#242D3D]">
               <span className="text-[10px] font-bold text-[#786F66] dark:text-[#94A3B8] block">PROFIT FACTOR</span>
               <span className="text-lg font-black text-[#1F1A16] dark:text-[#F0F4F8]">
-                {buy.profitFactor.toFixed(2)}
+                {buy.profitFactor === Infinity ? '∞' : buy.profitFactor.toFixed(2)}
               </span>
             </div>
 
@@ -146,7 +146,7 @@ export const AnalyticsDirectionTab: React.FC<AnalyticsDirectionTabProps> = ({
             <div className="p-3 rounded-xl bg-white dark:bg-[#1C2331] border border-[#E7E0D6] dark:border-[#242D3D]">
               <span className="text-[10px] font-bold text-[#786F66] dark:text-[#94A3B8] block">PROFIT FACTOR</span>
               <span className="text-lg font-black text-[#1F1A16] dark:text-[#F0F4F8]">
-                {sell.profitFactor.toFixed(2)}
+                {sell.profitFactor === Infinity ? '∞' : sell.profitFactor.toFixed(2)}
               </span>
             </div>
 

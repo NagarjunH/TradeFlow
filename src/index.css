@@ -104,3 +104,43 @@ input[type=number] {
   animation-play-state: paused;
 }
 
+
+/* Shared trading surfaces */
+.dark {
+  --bg-main: #080e17;
+  --bg-card: #111b29;
+  --border-subtle: #243246;
+  --text-muted: #91a1b6;
+}
+main, [role="dialog"] { font-variant-numeric: tabular-nums; }
+main { min-width: 0; }
+main h1 { letter-spacing: -.035em; }
+main h2, main h3 { letter-spacing: -.015em; }
+.dark main :is(.rounded-2xl, .rounded-xl).shadow-2xs {
+  background-color: var(--bg-card);
+  border-color: var(--border-subtle);
+  box-shadow: inset 0 1px 0 #ffffff06, 0 5px 18px #02061726;
+}
+.dark main .daily-overview {
+  background-image: radial-gradient(ellipse at top right, #10b98117, transparent 60%);
+}
+.dark main table thead { background: #0d1623; }
+.dark main tbody tr:hover { background-color: #2dd4bf0c; }
+main th { font-weight: 650; letter-spacing: .045em; }
+main td { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid #059669; outline-offset: 3px; }
+.dark :focus-visible { outline-color: #5eead4; }
+.dark .rules-view :is([class~="bg-[#FAF6EE]"], .bg-white) { background-color: var(--bg-card); }
+.dark .rules-view [class*="border-[#E7E0D6]"] { border-color: var(--border-subtle); }
+.dark .rules-view [class~="text-[#1F1A16]"] { color: var(--text-primary); }
+.dark .rules-view :is([class~="text-[#786F66]"], [class~="text-[#5A5043]"]) { color: #adbed2; }
+.dark .rules-view :is(select, textarea, input) { background: var(--bg-input); color: var(--text-primary); }
+.dark .rules-view [aria-pressed="true"] { background: #123632; border-color: #235b50; color: #6ee7bf; }
+@media (max-width: 640px) {
+  main :is(input, select, textarea) { font-size: 16px; }
+  nav button, main button[aria-pressed] { min-height: 44px; }
+  main .grid > * { min-width: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

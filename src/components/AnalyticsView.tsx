@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import { useDateFilter } from '../contexts/useDateFilter';
+import React, { useState, useMemo } from 'react';
 import { 
   Download, 
   ChevronLeft, 
@@ -28,7 +29,7 @@ interface AnalyticsViewProps {
 export type MarketType = 'All' | 'Forex' | 'Crypto' | 'Stocks' | 'Futures' | 'Commodities';
 export type AnalyticsSubTab = 'overview' | 'direction' | 'time' | 'execution' | 'insights';
 
-export const getMarketForPair = (pair: string = ''): MarketType => {
+const getMarketForPair = (pair: string = ''): MarketType => {
   const p = pair.toUpperCase().trim();
   if (p.includes('BTC') || p.includes('ETH') || p.includes('SOL') || p.includes('USDT') || p.includes('CRYPTO') || p.includes('DOGE') || p.includes('XRP')) return 'Crypto';
   if (p.includes('XAU') || p.includes('GOLD') || p.includes('SILVER') || p.includes('OIL') || p.includes('WTI') || p.includes('BRENT')) return 'Commodities';
@@ -48,14 +49,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   const [marketFilter, setMarketFilter] = useState<MarketType>('All');
   const [tableResultFilter, setTableResultFilter] = useState<'All' | 'Win' | 'Loss'>('All');
   const [tablePage, setTablePage] = useState<number>(0);
-  const [filterBySelectedDate, setFilterBySelectedDate] = useState<boolean>(Boolean(selectedDate));
-
-  // Automatically sync when selectedDate changes from TopHeader
-  useEffect(() => {
-    if (selectedDate) {
-      setFilterBySelectedDate(true);
-    }
-  }, [selectedDate]);
+  const [filterBySelectedDate, setFilterBySelectedDate] = useDateFilter(selectedDate);
 
   const currSymbol = settings?.currency === 'USD' ? '$' : '₹';
 

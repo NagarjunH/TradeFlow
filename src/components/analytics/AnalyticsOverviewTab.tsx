@@ -104,14 +104,14 @@ export const AnalyticsOverviewTab: React.FC<AnalyticsOverviewTabProps> = ({
   const yMax = maxVal + padVal;
   const effectiveRange = Math.max(1, yMax - yMin);
 
-  const getX = (idx: number) => {
+  const getX = React.useCallback((idx: number) => {
     if (pts.length <= 1) return padL + innerW / 2;
     return padL + (idx / (pts.length - 1)) * innerW;
-  };
+  }, [pts.length, innerW]);
 
-  const getY = (val: number) => {
+  const getY = React.useCallback((val: number) => {
     return padT + innerH * (1 - (val - yMin) / effectiveRange);
-  };
+  }, [innerH, yMin, effectiveRange]);
 
   // Coordinates array for all points
   const coords = useMemo(() => {
@@ -121,7 +121,7 @@ export const AnalyticsOverviewTab: React.FC<AnalyticsOverviewTabProps> = ({
       point: p,
       val: metricValues[i],
     }));
-  }, [pts, metricValues, minVal, maxVal, effectiveRange]);
+  }, [pts, metricValues, getX, getY]);
 
   // Smooth spline curve & area path
   const curveD = useMemo(() => generateSmoothSpline(coords), [coords]);
@@ -146,21 +146,21 @@ export const AnalyticsOverviewTab: React.FC<AnalyticsOverviewTabProps> = ({
       }
       return { y, label, val };
     });
-  }, [yMax, effectiveRange, chartMetric, currSymbol]);
+  }, [yMax, effectiveRange, chartMetric, currSymbol, innerH]);
 
   // Timeline Milestones along X-axis (5 evenly spaced dates)
   const dateMilestones = useMemo(() => {
     if (pts.length === 0) return [];
     const count = Math.min(5, pts.length);
     const indices = Array.from({ length: count }, (_, i) => {
-      return Math.round((i / (count - 1)) * (pts.length - 1));
+      return count === 1 ? 0 : Math.round((i / (count - 1)) * (pts.length - 1));
     });
     return indices.map((idx) => ({
       x: getX(idx),
       date: formatMilestoneDate(pts[idx]?.date || ''),
       tradeNum: pts[idx]?.tradeNumber || idx + 1,
     }));
-  }, [pts]);
+  }, [pts, getX]);
 
   // Pointer event handler (works seamlessly for mouse and touch on mobile)
   const handlePointerEvent = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -280,7 +280,7 @@ export const AnalyticsOverviewTab: React.FC<AnalyticsOverviewTabProps> = ({
                   : 'text-[#DC2626] dark:text-[#F87171]'
               }`}
             >
-              {core.profitFactor.toFixed(2)}
+              {core.profitFactor === Infinity ? '∞' : core.profitFactor.toFixed(2)}
             </div>
             <div className="text-[11px] font-semibold text-[#786F66] dark:text-[#94A3B8] mt-1 font-mono">
               +${core.grossProfit.toFixed(2)} / -${core.grossLoss.toFixed(2)}

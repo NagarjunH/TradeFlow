@@ -13,11 +13,7 @@
     "<all_urls>",
     "https://secure.vantagemarkets.com/*",
     "https://*.vantagemarkets.com/*",
-    "https://stmmeddkycvhelvxgone.supabase.co/*",
-    "http://localhost:*/*",
-    "https://*.vercel.app/*",
-    "https://*.netlify.app/*",
-    "https://*.github.io/*"
+    "https://stmmeddkycvhelvxgone.supabase.co/*"
   ],
   "icons": {
     "16": "icons/icon16.png",
@@ -54,9 +50,7 @@
       "matches": [
         "http://localhost:5173/*",
         "http://localhost:4173/*",
-        "https://*.vercel.app/*",
-        "https://*.netlify.app/*",
-        "https://*.github.io/*"
+        "https://nagarjunh.github.io/TradeFlow/*"
       ],
       "js": [
         "tradeflow-bridge.js"

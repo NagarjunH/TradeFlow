@@ -34,13 +34,17 @@ export const INITIAL_NOTES: TraderNote[] = [
   },
 ];
 
+function notesKey(userId?: string) {
+  return userId && userId !== '00000000-0000-0000-0000-000000000000' ? NOTES_STORAGE_KEY + ':' + userId : NOTES_STORAGE_KEY;
+}
+
 export const notesApi = {
-  getLocal(): TraderNote[] {
+  getLocal(userId?: string): TraderNote[] {
     try {
-      const saved = localStorage.getItem(NOTES_STORAGE_KEY);
+      const saved = localStorage.getItem(notesKey(userId));
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
     } catch (e) {
       console.warn('[notesApi] getLocal error:', e);
@@ -48,9 +52,9 @@ export const notesApi = {
     return INITIAL_NOTES;
   },
 
-  saveLocal(notes: TraderNote[]): void {
+  saveLocal(notes: TraderNote[], userId?: string): void {
     try {
-      localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(notes));
+      localStorage.setItem(notesKey(userId), JSON.stringify(notes));
     } catch (e) {
       console.warn('[notesApi] saveLocal error:', e);
     }
@@ -72,11 +76,11 @@ export const notesApi = {
         return null;
       }
 
-      if (!data) return null;
+      if (!data) return [];
 
       // Extract from rules_json.personal_notes or fallback to closing_notes
       const rules = data.rules_json || {};
-      if (Array.isArray(rules.personal_notes) && rules.personal_notes.length > 0) {
+      if (Array.isArray(rules.personal_notes)) {
         return rules.personal_notes;
       }
 
@@ -84,7 +88,7 @@ export const notesApi = {
         try {
           const parsed = JSON.parse(data.closing_notes);
           if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        } catch (_) {}
+        } catch (error) { console.warn('Invalid saved notes', error); }
       }
     } catch (err) {
       console.warn('[notesApi] getCloud failed:', err);
@@ -122,7 +126,7 @@ export const notesApi = {
   },
 
   async sync(userId?: string): Promise<{ notes: TraderNote[]; synced: boolean }> {
-    const local = this.getLocal();
+    const local = this.getLocal(userId);
 
     if (!userId || userId === '00000000-0000-0000-0000-000000000000') {
       return { notes: local, synced: false };
@@ -131,11 +135,7 @@ export const notesApi = {
     try {
       const cloud = await this.getCloud(userId);
 
-      if (!cloud || cloud.length === 0) {
-        // Cloud is empty, push local notes to cloud
-        await this.saveCloud(userId, local);
-        return { notes: local, synced: true };
-      }
+      if (!cloud) return { notes: local, synced: false };
 
       // Merge: Start with cloud map, overlay any local notes with newer updates or missing IDs
       const map = new Map<string, TraderNote>();
@@ -167,10 +167,11 @@ export const notesApi = {
         return new Date(b.date).getTime() - new Date(a.date).getTime();
       });
 
-      this.saveLocal(merged);
+      this.saveLocal(merged, userId);
 
       if (hasLocalAdditions || merged.length !== cloud.length) {
-        await this.saveCloud(userId, merged);
+        const synced = await this.saveCloud(userId, merged);
+        return { notes: merged, synced };
       }
 
       return { notes: merged, synced: true };

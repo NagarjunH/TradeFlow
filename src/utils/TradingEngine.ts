@@ -91,7 +91,7 @@ export function hasVerifiedBrokerBalance(
     explicitBrokerSync =
       typeof window !== 'undefined' &&
       window.localStorage.getItem(BROKER_BALANCE_SYNCED_KEY) === '1';
-  } catch (_) {}
+  } catch (error) { console.warn('[TradeFlow] Could not read broker balance flag', error); }
 
   if (isUntouchedSignupDefault && !explicitBrokerSync) {
     return false;
@@ -172,6 +172,8 @@ export function calculatePerformance(trades: Trade[], settings: AppSettings): Pe
       currentStreakCount = runningLossStreak;
     } else {
       breakEvenTrades++;
+      currentStreakType = 'NONE';
+      currentStreakCount = 0;
       runningWinStreak = 0;
       runningLossStreak = 0;
     }
@@ -195,7 +197,7 @@ export function calculatePerformance(trades: Trade[], settings: AppSettings): Pe
   const winRate = totalTrades > 0 ? (winningTrades / totalTrades) * 100 : 0;
   const lossRate = totalTrades > 0 ? (losingTrades / totalTrades) * 100 : 0;
 
-  const profitFactor = totalGrossLoss > 0 ? totalGrossProfit / totalGrossLoss : totalGrossProfit > 0 ? 99.9 : 0;
+  const profitFactor = totalGrossLoss > 0 ? totalGrossProfit / totalGrossLoss : totalGrossProfit > 0 ? Infinity : 0;
 
   const averageR = totalTrades > 0 ? totalR / totalTrades : 0;
   const averageWinR = winningTrades > 0 ? totalWinR / winningTrades : 0;
@@ -353,8 +355,10 @@ export function generateEquityCurve(trades: Trade[], settings: AppSettings): Equ
   let cumulativeR = 0;
 
   sorted.forEach((t, i) => {
-    currentEquity += t.pnl;
-    cumulativeR += t.rMultiple;
+    const pnl = Number(t.pnl) || 0;
+    const r = Math.abs(pnl) <= 0.001 ? 0 : Math.sign(pnl) * Math.abs(Number(t.rMultiple) || 0);
+    currentEquity += pnl;
+    cumulativeR += r;
     if (currentEquity > peakEquity) peakEquity = currentEquity;
 
     const ddUsd = peakEquity - currentEquity;
@@ -367,8 +371,8 @@ export function generateEquityCurve(trades: Trade[], settings: AppSettings): Equ
       date: t.date,
       time: t.time,
       equity: Number(currentEquity.toFixed(2)),
-      pnl: t.pnl,
-      rMultiple: t.rMultiple,
+      pnl,
+      rMultiple: r,
       cumulativeR: Number(cumulativeR.toFixed(2)),
       returnPercent: Number(returnPct.toFixed(2)),
       peakEquity: Number(peakEquity.toFixed(2)),
@@ -449,15 +453,15 @@ export function calculateXauusdPositionSize(
   // In Gold: $1 movement = 10 pips/points (e.g. 2650 to 2649 = $1 = 10 pips = $100 per 1 standard lot)
   const stopLossDistancePips = priceDiff * 10;
 
-  if (priceDiff <= 0) {
-    return { riskAmountUsd, stopLossDistancePips: 0, lotSize: 0.01, estimatedCommission: 0.07 };
+
+  if (![balance, riskPercent, entryPrice, slPrice, contractSize, riskAmountUsd, priceDiff]
+    .every(value => Number.isFinite(value) && value > 0) || riskPercent > 100) {
+    return { riskAmountUsd: 0, stopLossDistancePips: 0, lotSize: 0, estimatedCommission: 0 };
   }
 
-  // Risk = LotSize * ContractSize * PriceDiff
-  // LotSize = Risk / (ContractSize * PriceDiff)
-  let rawLots = riskAmountUsd / (contractSize * priceDiff);
-  // Clamp to 2 decimals, min 0.01
-  let lotSize = Math.max(0.01, Math.floor(rawLots * 100) / 100);
+  // Round down to a tradable increment. Never force the minimum above budget.
+  const steps = riskAmountUsd * 100 / (contractSize * priceDiff);
+  const lotSize = Number.isFinite(steps) ? Math.floor(steps + 1e-9) / 100 : 0;
 
   return {
     riskAmountUsd: Number(riskAmountUsd.toFixed(2)),

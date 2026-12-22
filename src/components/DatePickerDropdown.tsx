@@ -1,3 +1,4 @@
+import { getLocalDateIso } from '../utils/localDate';
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   Calendar as CalendarIcon, 
@@ -17,14 +18,10 @@ interface DatePickerDropdownProps {
   isLiveDate?: boolean;
 }
 
-export const getLocalDateIso = (d: Date = new Date()): string => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-};
+export const DatePickerDropdown: React.FC<DatePickerDropdownProps> = props =>
+  props.isOpen ? <CalendarPanel key={props.currentDate} {...props} /> : null;
 
-export const DatePickerDropdown: React.FC<DatePickerDropdownProps> = ({
+const CalendarPanel: React.FC<DatePickerDropdownProps> = ({
   currentDate,
   onSelectDate,
   isOpen,
@@ -52,11 +49,6 @@ export const DatePickerDropdown: React.FC<DatePickerDropdownProps> = ({
   const [viewYear, setViewYear] = useState(parsed.year);
   const [viewMonth, setViewMonth] = useState(parsed.month);
 
-  useEffect(() => {
-    const p = parseDate(currentDate);
-    setViewYear(p.year);
-    setViewMonth(p.month);
-  }, [currentDate, isOpen]);
 
   // Click outside to close & Escape key handler
   useEffect(() => {

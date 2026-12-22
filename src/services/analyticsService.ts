@@ -211,14 +211,11 @@ export function calculateCoreMetrics(
     runningBalance += pnl;
 
     // R-Multiple
-    let r = Number(t.rMultiple) || 0;
-    if (pnl > 0.001) r = r > 0 ? r : 1.0;
-    else if (pnl < -0.001) r = r < 0 ? r : -1.0;
-    else r = 0;
+    const r = Math.abs(pnl) <= 0.001 ? 0 : Math.sign(pnl) * Math.abs(Number(t.rMultiple) || 0);
     totalR += r;
 
     // Win / Loss / Breakeven
-    if (pnl > 0.50) {
+    if (pnl > 0.001) {
       winningTrades++;
       grossProfit += pnl;
       totalWinR += Math.abs(r);
@@ -227,7 +224,7 @@ export function calculateCoreMetrics(
       runningLossStreak = 0;
       if (runningWinStreak > maxWinStreak) maxWinStreak = runningWinStreak;
       currentStreakType = 'WIN';
-    } else if (pnl < -0.50) {
+    } else if (pnl < -0.001) {
       losingTrades++;
       grossLoss += Math.abs(pnl);
       totalLossR += Math.abs(r);
@@ -238,6 +235,7 @@ export function calculateCoreMetrics(
       currentStreakType = 'LOSS';
     } else {
       breakEvenTrades++;
+      currentStreakType = 'NONE';
       runningWinStreak = 0;
       runningLossStreak = 0;
     }
@@ -260,7 +258,7 @@ export function calculateCoreMetrics(
     grossLoss > 0.001
       ? Number((grossProfit / grossLoss).toFixed(2))
       : grossProfit > 0
-      ? 99.9
+      ? Infinity
       : 0;
 
   const avgWin = winningTrades > 0 ? grossProfit / winningTrades : 0;
@@ -362,8 +360,8 @@ export function calculateTimeAnalysis(trades: Trade[]) {
   const hourly: HourlyMetric[] = [];
   for (let h = 0; h < 24; h++) {
     const list = hourMap.get(h) || [];
-    const wins = list.filter((t) => (Number(t.pnl) || 0) > 0.50).length;
-    const losses = list.filter((t) => (Number(t.pnl) || 0) < -0.50).length;
+    const wins = list.filter((t) => (Number(t.pnl) || 0) > 0.001).length;
+    const losses = list.filter((t) => (Number(t.pnl) || 0) < -0.001).length;
     const pnl = list.reduce((s, t) => s + (Number(t.pnl) || 0), 0);
     const wr = list.length > 0 ? (wins / list.length) * 100 : 0;
     hourly.push({
@@ -388,8 +386,8 @@ export function calculateTimeAnalysis(trades: Trade[]) {
 
   const weekdays: WeekdayMetric[] = [1, 2, 3, 4, 5].map((d) => {
     const list = weekdayMap.get(d) || [];
-    const wins = list.filter((t) => (Number(t.pnl) || 0) > 0.50).length;
-    const losses = list.filter((t) => (Number(t.pnl) || 0) < -0.50).length;
+    const wins = list.filter((t) => (Number(t.pnl) || 0) > 0.001).length;
+    const losses = list.filter((t) => (Number(t.pnl) || 0) < -0.001).length;
     const pnl = list.reduce((s, t) => s + (Number(t.pnl) || 0), 0);
     const wr = list.length > 0 ? (wins / list.length) * 100 : 0;
     return {
@@ -417,8 +415,8 @@ export function calculateTimeAnalysis(trades: Trade[]) {
 
   const sessions: SessionMetric[] = sessionNames.map((s) => {
     const list = sessionMap.get(s) || [];
-    const wins = list.filter((t) => (Number(t.pnl) || 0) > 0.50).length;
-    const losses = list.filter((t) => (Number(t.pnl) || 0) < -0.50).length;
+    const wins = list.filter((t) => (Number(t.pnl) || 0) > 0.001).length;
+    const losses = list.filter((t) => (Number(t.pnl) || 0) < -0.001).length;
     const pnl = list.reduce((sum, t) => sum + (Number(t.pnl) || 0), 0);
     const wr = list.length > 0 ? (wins / list.length) * 100 : 0;
     return {

@@ -7,7 +7,7 @@
   if (typeof window.__tradeflowVantageCleanup === 'function') {
     try {
       window.__tradeflowVantageCleanup();
-    } catch (_) {}
+    } catch (error) { console.warn('[TradeFlow] Previous observer cleanup failed', error); }
   }
   window.__tradeflowVantageLoaded = true;
 
@@ -213,7 +213,7 @@
       .replace(/\(\s*(USD|INR|EUR|GBP|AUD|CAD|SGD)\s*\)/gi, ' $1 ')
       .trim();
     const m = normalized.match(
-      /(USD|INR|EUR|GBP|AUD|CAD|SGD)?\s*([\$₹€£])?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*(USD|INR|EUR|GBP|AUD|CAD|SGD)?/i
+      /(USD|INR|EUR|GBP|AUD|CAD|SGD)?\s*([$₹€£])?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*(USD|INR|EUR|GBP|AUD|CAD|SGD)?/i
     );
     if (!m || !m[3]) return null;
     const val = parseFloat(m[3].replace(/,/g, ''));
@@ -284,7 +284,7 @@
           queryAllDeep(selector, all[i].shadowRoot, acc);
         }
       }
-    } catch (_) {}
+    } catch (error) { console.warn('[TradeFlow] Could not inspect a shadow root', error); }
     return acc;
   }
 
@@ -340,9 +340,9 @@
     };
 
     const balanceLabelRx =
-      /^(?:(?:Account|Available|Wallet|Cash|Total|Net|Free)\s+)?(?:Balance|Funds|Assets|Value|Liquidation)(?:\s*\((?:[A-Z]{3}|[\$₹€£])\))?\s*:?/i;
+      /^(?:(?:Account|Available|Wallet|Cash|Total|Net|Free)\s+)?(?:Balance|Funds|Assets|Value|Liquidation)(?:\s*\((?:[A-Z]{3}|[$₹€£])\))?\s*:?/i;
     const equityLabelRx =
-      /^(?:(?:Account|Net|Total)\s+)?Equity(?:\s*\((?:[A-Z]{3}|[\$₹€£])\))?\s*:?/i;
+      /^(?:(?:Account|Net|Total)\s+)?Equity(?:\s*\((?:[A-Z]{3}|[$₹€£])\))?\s*:?/i;
 
     for (const el of candidates) {
       if (currentBalance == null) {
@@ -372,7 +372,7 @@
 
     if (currentBalance == null) {
       const balMatch = fullText.match(
-        /(?:^|\s)(?:(?:Account|Available|Wallet|Cash|Total|Net|Free)\s+)?(?:Balance|Funds|Assets|Value)(?:\s*\((?:[A-Z]{3}|[\$₹€£])\))?\s*[:\s]+((?:USD|INR|EUR|GBP|AUD|CAD|SGD)?\s*[\$₹€£]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?:\s*(?:USD|INR|EUR|GBP|AUD|CAD|SGD))?)/i
+        /(?:^|\s)(?:(?:Account|Available|Wallet|Cash|Total|Net|Free)\s+)?(?:Balance|Funds|Assets|Value)(?:\s*\((?:[A-Z]{3}|[$₹€£])\))?\s*[:\s]+((?:USD|INR|EUR|GBP|AUD|CAD|SGD)?\s*[$₹€£]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?:\s*(?:USD|INR|EUR|GBP|AUD|CAD|SGD))?)/i
       );
       if (balMatch) {
         const m = extractMoneyValue(balMatch[1]);
@@ -385,7 +385,7 @@
 
     if (equity == null) {
       const eqMatch = fullText.match(
-        /(?:^|\s)(?:(?:Account|Net|Total)\s+)?Equity(?:\s*\((?:[A-Z]{3}|[\$₹€£])\))?\s*[:\s]+((?:USD|INR|EUR|GBP|AUD|CAD|SGD)?\s*[\$₹€£]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?:\s*(?:USD|INR|EUR|GBP|AUD|CAD|SGD))?)/i
+        /(?:^|\s)(?:(?:Account|Net|Total)\s+)?Equity(?:\s*\((?:[A-Z]{3}|[$₹€£])\))?\s*[:\s]+((?:USD|INR|EUR|GBP|AUD|CAD|SGD)?\s*[$₹€£]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?:\s*(?:USD|INR|EUR|GBP|AUD|CAD|SGD))?)/i
       );
       if (eqMatch) {
         const m = extractMoneyValue(eqMatch[1]);
@@ -408,7 +408,7 @@
           continue;
         }
         if (
-          /[\$₹€£]\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?|\b(?:USD|INR)\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?|(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(?:USD|INR)\b/i.test(
+          /[$₹€£]\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?|\b(?:USD|INR)\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?|(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(?:USD|INR)\b/i.test(
             txt
           )
         ) {
@@ -421,7 +421,7 @@
             }
           }
         }
-      } catch (_) {}
+      } catch (error) { console.warn('[TradeFlow] Balance extraction skipped a node', error); }
     }
 
     // Position History summary bar: "Closed PnL: -87.74  Net PnL: -87.74"
@@ -453,7 +453,7 @@
           seen.add(t);
           snippets.push(t);
           if (snippets.length >= 20) break;
-        } catch (_) {}
+        } catch (error) { console.warn('[TradeFlow] Could not read account text', error); }
       }
       if (snippets.length > 0) debugTopText = snippets.join(' | ');
     }
@@ -572,7 +572,7 @@
         if (state.autoSync !== false && state.session?.access_token) {
           await runSync(false);
         }
-      } catch (_) {}
+      } catch (error) { console.warn('[TradeFlow] Change-triggered sync failed', error); }
     }, 2200);
   }
 
@@ -591,7 +591,7 @@
       if (state.autoSync !== false && state.session?.access_token) {
         await runSync(false);
       }
-    } catch (_) {}
+    } catch (error) { console.warn('[TradeFlow] Scheduled sync failed', error); }
   }, 15000);
 
   // Listen to manual triggers from Popup (multi-frame safe for iframe-hosted terminals)
@@ -674,9 +674,9 @@
     observer.disconnect();
     try {
       chrome.runtime.onMessage.removeListener(onRuntimeMessage);
-    } catch (_) {}
+    } catch (error) { console.warn('[TradeFlow] Cannot remove sync listener', error); }
     try {
       delete window.__tradeflowScrapeVantage;
-    } catch (_) {}
+    } catch (error) { console.warn('[TradeFlow] Cannot remove scrape handler', error); }
   };
 })();

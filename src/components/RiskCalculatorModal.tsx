@@ -34,7 +34,8 @@ export const RiskCalculatorModal: React.FC<RiskCalculatorModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-fade-in">
       <div 
-        className="max-w-md w-full bg-white dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl overflow-hidden shadow-2xl text-[#1F1A16] dark:text-[#F0F4F8] transition-colors"
+        className="max-w-md max-h-[92dvh] w-full bg-white dark:bg-[#131822] border border-[#E7E0D6] dark:border-[#242D3D] rounded-2xl overflow-y-auto shadow-2xl text-[#1F1A16] dark:text-[#F0F4F8] transition-colors"
+        role="dialog" aria-modal="true" aria-label="XAU/USD risk calculator"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -44,6 +45,7 @@ export const RiskCalculatorModal: React.FC<RiskCalculatorModalProps> = ({
             <h3 className="text-base font-bold text-[#1F1A16] dark:text-[#F0F4F8]">XAU/USD Risk & Lot Calculator</h3>
           </div>
           <button
+            aria-label="Close risk calculator"
             onClick={onClose}
             className="p-1.5 rounded-lg text-[#786F66] hover:text-[#1F1A16] dark:text-[#94A3B8] dark:hover:text-white hover:bg-[#F3EDE2] dark:hover:bg-[#252E40] transition-colors cursor-pointer"
           >
@@ -156,11 +158,12 @@ export const RiskCalculatorModal: React.FC<RiskCalculatorModalProps> = ({
           </button>
           <button
             type="button"
+            disabled={!result.lotSize}
             onClick={handleApply}
-            className="px-4 py-2 rounded-xl bg-[#DB9F35] hover:bg-[#CCA030] text-[#1F1A16] text-xs font-extrabold flex items-center gap-1.5 transition-colors shadow-sm cursor-pointer"
+            className="disabled:opacity-60 disabled:cursor-not-allowed px-4 py-2 rounded-xl bg-[#DB9F35] hover:bg-[#CCA030] text-[#1F1A16] text-xs font-extrabold flex items-center gap-1.5 transition-colors shadow-sm cursor-pointer"
           >
             <Check className="w-4 h-4" />
-            Apply Lot Size ({result.lotSize})
+            {result.lotSize ? 'Apply ' + result.lotSize + ' lots' : 'Invalid inputs or below 0.01 lot'}
           </button>
         </div>
       </div>

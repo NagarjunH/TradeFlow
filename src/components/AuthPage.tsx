@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { TrendingUp, Lock, Eye, EyeOff, AlertCircle, CheckCircle2, Mail, Shield, Zap, RefreshCw, Info } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/useAuth';
 
 type AuthMode = 'login' | 'signup' | 'forgot';
 

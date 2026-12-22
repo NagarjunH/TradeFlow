@@ -2,11 +2,12 @@
 // TradeFlow — Supabase Settings API
 // ============================================================
 import { supabase } from '../supabase';
-import { db, defaultSettings, type AppSettings } from '../../db/db';
+import { db as activeDb, LOCAL_ID, defaultSettings, type AppSettings } from '../../db/db';
 
 export const settingsApi = {
   /** Read immediately from local Dexie (<50ms) */
   async getLocal(): Promise<AppSettings> {
+    const db = activeDb;
     try {
       const s = await db.settings.get('settings');
       return s || defaultSettings;
@@ -16,6 +17,7 @@ export const settingsApi = {
   },
 
   async get(userId: string): Promise<AppSettings | null> {
+    const db = activeDb;
     try {
       const [profileRes, settingsRes] = (await Promise.all([
         supabase.from('profiles').select('*').eq('id', userId).single(),
@@ -28,6 +30,7 @@ export const settingsApi = {
       const s = settingsRes.data;
       const p = profileRes.data;
 
+      const cached = await db.settings.get("settings");
       const mapped: AppSettings = {
         id: 'settings',
         initialCapital: Number(p.initial_capital),
@@ -37,7 +40,7 @@ export const settingsApi = {
         defaultLot: Number(s.default_lot),
         riskPerTradePercent: Number(s.risk_per_trade),
         dailyLossLimitR: Number(s.daily_loss_limit_r),
-        dailyTradesLimit: Math.min(5, Math.max(1, Number((s as any)?.daily_trades_limit || (s as any)?.dailyTradesLimit) || 5)),
+        dailyTradesLimit: Math.min(5, Math.max(1, Number((s as any)?.daily_trades_limit || (s as any)?.dailyTradesLimit) || cached?.dailyTradesLimit || 5)),
         protectionMode: s.protection_mode as AppSettings['protectionMode'],
         defaultSession: s.default_session as AppSettings['defaultSession'],
         theme: 'Dark',
@@ -45,7 +48,7 @@ export const settingsApi = {
 
       try {
         await db.settings.put(mapped);
-      } catch (_) {}
+      } catch (error) { console.warn('Settings cache refresh failed', error); }
 
       return mapped;
     } catch (err) {
@@ -55,9 +58,9 @@ export const settingsApi = {
   },
 
   async save(userId: string, settings: AppSettings): Promise<void> {
-    try {
-      await db.settings.put(settings);
-    } catch (_) {}
+    const db = activeDb;
+    await db.settings.put(settings);
+    if (userId === LOCAL_ID) return;
 
     const [profileErr, settingsErr] = await Promise.all([
       supabase
@@ -74,7 +77,7 @@ export const settingsApi = {
           user_id: userId,
           risk_per_trade: settings.riskPerTradePercent,
           daily_loss_limit_r: settings.dailyLossLimitR,
-          max_open_trades: 1,
+          daily_trades_limit: settings.dailyTradesLimit ?? 5,
           protection_mode: settings.protectionMode,
           default_pair: settings.defaultPair,
           default_lot: settings.defaultLot,
@@ -85,6 +88,16 @@ export const settingsApi = {
     ]);
 
     if (profileErr) throw profileErr;
-    if (settingsErr) throw settingsErr;
+    if (settingsErr?.code === 'PGRST204' && settingsErr.message.includes('daily_trades_limit')) {
+      // Support existing installations until the migration has been applied.
+      console.warn('Daily cap is local until the daily_trades_limit migration is applied.');
+      const { error } = await supabase.from('user_settings').upsert({
+        user_id: userId, risk_per_trade: settings.riskPerTradePercent,
+        daily_loss_limit_r: settings.dailyLossLimitR, protection_mode: settings.protectionMode,
+        default_pair: settings.defaultPair, default_lot: settings.defaultLot,
+        default_session: settings.defaultSession, updated_at: new Date().toISOString(),
+      } as never, { onConflict: 'user_id' });
+      if (error) throw error;
+    } else if (settingsErr) throw settingsErr;
   },
 };

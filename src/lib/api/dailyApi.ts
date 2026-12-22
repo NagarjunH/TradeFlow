@@ -2,7 +2,7 @@
 // TradeFlow — Supabase Daily Records API
 // ============================================================
 import { supabase } from '../supabase';
-import { db, type DayRecord } from '../../db/db';
+import { db as activeDb, LOCAL_ID, type DayRecord } from '../../db/db';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function rowToDayRecord(row: any): DayRecord {
@@ -46,6 +46,7 @@ function dayRecordToRow(record: DayRecord, userId: string) {
 export const dailyApi = {
   /** Read immediately from local Dexie (<50ms) */
   async getLocal(): Promise<DayRecord[]> {
+    const db = activeDb;
     try {
       return await db.days.toArray();
     } catch {
@@ -54,6 +55,7 @@ export const dailyApi = {
   },
 
   async getAll(): Promise<DayRecord[]> {
+    const db = activeDb;
     try {
       const { data, error } = await supabase
         .from('daily_records')
@@ -66,11 +68,11 @@ export const dailyApi = {
           .filter((row: any) => row.record_date !== '1970-01-01')
           .map(rowToDayRecord);
         try {
-          await db.days.clear();
-          if (mapped.length > 0) {
+          await db.transaction('rw', db.days, async () => {
+            await db.days.clear();
             await db.days.bulkPut(mapped);
-          }
-        } catch (_) {}
+          });
+        } catch (error) { console.warn('Daily cache refresh failed', error); }
         return mapped;
       }
     } catch (err) {
@@ -81,9 +83,9 @@ export const dailyApi = {
   },
 
   async upsert(record: DayRecord, userId: string): Promise<void> {
-    try {
-      await db.days.put(record);
-    } catch (_) {}
+    const db = activeDb;
+    await db.days.put(record);
+    if (userId === LOCAL_ID) return;
 
     const { error } = await supabase
       .from('daily_records')

@@ -1,7 +1,8 @@
 import React from 'react';
 import { 
   LayoutDashboard, 
-  BookOpen, 
+  BookOpen,
+  ShieldCheck,
   CalendarCheck,
   BarChart2,
   Globe,
@@ -29,6 +30,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     { id: 'journal' as TabType, label: 'Trading Journal', icon: BookOpen },
     { id: 'cycle' as TabType, label: '31-Day Cycle', icon: CalendarCheck },
     { id: 'analytics' as TabType, label: 'Analytics', icon: BarChart2 },
+    { id: 'rules' as TabType, label: 'Trading Rules', icon: ShieldCheck },
     { id: 'calendar' as TabType, label: 'Economic Calendar', icon: Globe },
     { id: 'notes' as TabType, label: 'Notes', icon: FileText },
     { id: 'settings' as TabType, label: 'Settings', icon: SettingsIcon },
@@ -43,13 +45,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     if (tabId === 'cycle') import('./NHCycleView');
     else if (tabId === 'journal') import('./JournalView');
     else if (tabId === 'analytics') import('./AnalyticsView');
+    else if (tabId === 'rules') import('./TradingRulesView');
     else if (tabId === 'calendar') import('./EconomicCalendarView');
     else if (tabId === 'notes') import('./NotesView');
     else if (tabId === 'settings') import('./SettingsView');
   };
 
   const sidebarContent = (
-    <div className="flex flex-col justify-between h-full select-none overflow-hidden bg-[#FAF7F2] dark:bg-[#121722] border-r border-[#E7E0D6] dark:border-[#232B3A] transition-colors">
+    <div className="flex flex-col justify-between h-full select-none overflow-y-auto bg-[#FAF7F2] dark:bg-[#0B111B] border-r border-[#E7E0D6] dark:border-[#232B3A] transition-colors">
       {/* Top Logo & Header */}
       <div className="z-10 shrink-0">
         <div className="px-4 py-3 sm:py-3.5 border-b border-[#E7E0D6]/70 dark:border-[#232B3A] flex items-center justify-between">
@@ -93,12 +96,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             return (
               <button
                 key={item.id}
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => handleNavClick(item.id)}
                 onMouseEnter={() => prefetchTab(item.id)}
                 onTouchStart={() => prefetchTab(item.id)}
                 className={`relative w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[13px] sm:text-sm font-semibold transition-all cursor-pointer text-left overflow-hidden ${
                   isActive
-                    ? 'bg-[#F4ECE1] dark:bg-[#1E2638] text-[#1F1A16] dark:text-[#F0F4F8] font-bold shadow-2xs'
+                    ? 'bg-[#F4ECE1] dark:bg-emerald-400/10 dark:ring-1 dark:ring-inset dark:ring-emerald-400/20 text-[#1F1A16] dark:text-[#F0F4F8] font-bold shadow-2xs'
                     : 'text-[#624E3D] dark:text-[#94A3B8] hover:text-[#1F1A16] dark:hover:text-[#F0F4F8] hover:bg-[#F3EDE2]/70 dark:hover:bg-[#1A2230]'
                 }`}
               >

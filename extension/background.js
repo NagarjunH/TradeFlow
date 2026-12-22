@@ -37,23 +37,19 @@ async function reinjectExtensionScripts() {
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
       if (!tab.id || !tab.url) continue;
-      if (tab.url.includes('vantagemarkets.com')) {
+      if (/^https:\/\/(?:[\w-]+\.)*vantagemarkets\.com\//i.test(tab.url)) {
         chrome.scripting
           .executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['vantage-content.js'] })
           .catch(() => {});
       } else if (
-        tab.url.includes('localhost:5173') ||
-        tab.url.includes('localhost:4173') ||
-        tab.url.includes('vercel.app') ||
-        tab.url.includes('netlify.app') ||
-        tab.url.includes('github.io')
+        isTradeFlowPage(tab.url)
       ) {
         chrome.scripting
           .executeScript({ target: { tabId: tab.id }, files: ['tradeflow-bridge.js'] })
           .catch(() => {});
       }
     }
-  } catch (_) {}
+  } catch (error) { console.warn('[TradeFlow] Could not refresh open tabs', error); }
 }
 
 // Default storage state
@@ -181,10 +177,7 @@ function notifyTradeFlowTabs(insertedCount = 1, balanceSynced = false) {
       if (
         tab.id &&
         tab.url &&
-        (tab.url.includes('localhost') ||
-          tab.url.includes('vercel.app') ||
-          tab.url.includes('netlify.app') ||
-          tab.url.includes('github.io'))
+        (isTradeFlowPage(tab.url))
       ) {
         chrome.tabs.sendMessage(tab.id, {
           type: 'TRADEFLOW_SYNC_COMPLETED',
@@ -201,7 +194,7 @@ async function captureTabScreenshot(tabId, forceActivate = false) {
   if (!tabId) return null;
   try {
     let tab = await chrome.tabs.get(tabId);
-    if (!tab) return null;
+    if (!tab || !isBrokerPage(tab.url)) return null;
 
     if (!tab.active) {
       if (!forceActivate) return null;
@@ -211,11 +204,13 @@ async function captureTabScreenshot(tabId, forceActivate = false) {
       tab = await chrome.tabs.get(tabId);
     }
 
+    if (!tab.active || !isBrokerPage(tab.url)) return null;
     const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
       format: 'jpeg',
       quality: 75,
     });
-    return dataUrl || null;
+    const after = await chrome.tabs.get(tabId);
+    return after.active && after.url === tab.url ? dataUrl : null;
   } catch (err) {
     console.warn('[TradeFlow Bridge] Screenshot capture skipped:', err?.message || err);
     return null;
@@ -295,7 +290,11 @@ async function handleSignIn(email, password) {
 }
 
 /** Deduplicate & insert scraped Vantage trades into Supabase */
-async function syncTradesToSupabase(incomingTrades, senderTab = null, options = {}) {
+function syncTradesToSupabase(...args) {
+  return navigator.locks.request('tradeflow-sync', () => runTradeSync(...args));
+}
+
+async function runTradeSync(incomingTrades, senderTab = null, options = {}) {
   if (!Array.isArray(incomingTrades) || incomingTrades.length === 0) {
     return { insertedCount: 0, skippedCount: 0, totalSeen: 0, screenshotAttached: false };
   }
@@ -309,24 +308,29 @@ async function syncTradesToSupabase(incomingTrades, senderTab = null, options = 
   };
 
   // 1. Fetch existing trades for user to deduplicate & compute next trade_number
-  const existingRes = await fetchWithRetry(
-    `${SUPABASE_URL}/rest/v1/trades?select=id,trade_number,trade_date,trade_time,pair,direction,lot_size,pnl,notes&user_id=eq.${encodeURIComponent(userId)}`,
-    { headers }
-  );
+  const existingRows = [];
+  for (;;) {
+    const existingRes = await fetchWithRetry(
+      `${SUPABASE_URL}/rest/v1/trades?select=id,trade_number,trade_date,trade_time,pair,direction,lot_size,pnl,notes&user_id=eq.${encodeURIComponent(userId)}&order=id.asc&limit=500&offset=${existingRows.length}`,
+      { headers }
+    );
 
-  if (!existingRes.ok) {
-    if (existingRes.status === 401) {
-      await chrome.storage.local.remove(['session']);
-      await updateBadge();
-      throw new Error('Session expired. Please reconnect in extension popup.');
+    if (!existingRes.ok) {
+      if (existingRes.status === 401) {
+        await chrome.storage.local.remove(['session']);
+        await updateBadge();
+        throw new Error('Session expired. Please reconnect in extension popup.');
+      }
+      if (existingRes.status >= 520 && existingRes.status <= 526) {
+        throw new Error(`Supabase/Cloudflare temporary SSL/gateway error (${existingRes.status}). Wait a few seconds and click Sync again.`);
+      }
+      throw new Error(`Supabase read error: ${existingRes.status}`);
     }
-    if (existingRes.status >= 520 && existingRes.status <= 526) {
-      throw new Error(`Supabase/Cloudflare temporary SSL/gateway error (${existingRes.status}). Wait a few seconds and click Sync again.`);
-    }
-    throw new Error(`Supabase read error: ${existingRes.status}`);
+
+    const page = await existingRes.json();
+    if (!page.length) break;
+    existingRows.push(...page);
   }
-
-  const existingRows = await existingRes.json();
   const existingTickets = new Set();
   const existingSigs = new Set();
   let maxTradeNum = 0;
@@ -442,7 +446,7 @@ async function syncTradesToSupabase(incomingTrades, senderTab = null, options = 
       }),
     }).catch(() => {});
 
-    const insertRes = await fetchWithRetry(`${SUPABASE_URL}/rest/v1/trades`, {
+    const insertRes = await fetch(`${SUPABASE_URL}/rest/v1/trades`, {
       method: 'POST',
       headers: {
         ...headers,
@@ -598,7 +602,7 @@ async function attachScreenshotToLatestTrade(targetTabId) {
     const vTab = tabs.find(
       (t) =>
         t.url &&
-        (t.url.includes('vantagemarkets.com/web-trade') || t.url.includes('secure.vantagemarkets.com'))
+        isBrokerPage(t.url)
     );
     vTabId = vTab?.id;
   }
@@ -670,6 +674,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'SAVE_SESSION_FROM_APP') {
+    if (!sender.url || !isTradeFlowPage(sender.url)) return false;
     if (msg.session?.access_token && msg.session?.user?.id) {
       chrome.storage.local.set({ session: msg.session }).then(async () => {
         await updateBadge();
@@ -765,3 +770,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 });
+
+function isTradeFlowPage(url) {
+  return ["http://localhost:5173/","http://localhost:4173/","https://nagarjunh.github.io/TradeFlow/"].some(prefix => url.startsWith(prefix));
+}
+
+function isBrokerPage(url) {
+  return /^https:\/\/(?:[\w-]+\.)*vantagemarkets\.com\//i.test(url || '');
+}

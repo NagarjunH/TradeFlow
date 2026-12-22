@@ -15,7 +15,8 @@ import {
   Shield,
   Lock
 } from 'lucide-react';
-import { type AppSettings } from '../db/db';
+import { notesApi } from '../lib/api/notesApi';
+import { LOCAL_ID, type Trade, type DayRecord, type AppSettings } from '../db/db';
 import { auditApi } from '../lib/api/auditApi';
 import { settingsApi } from '../lib/api/settingsApi';
 import { supabase } from '../lib/supabase';
@@ -29,6 +30,8 @@ import {
 } from '../lib/avatarStorage';
 
 interface SettingsViewProps {
+  trades: Trade[];
+  days: DayRecord[];
   settings: AppSettings;
   onSettingsUpdated: () => void;
   userId?: string;
@@ -37,7 +40,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
-  settings,
+  trades, days, settings,
   onSettingsUpdated,
   userId,
   userEmail,
@@ -53,21 +56,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Daily Trade Cap state (Enforcing max 5 cap)
-  const [dailyLimit, setDailyLimit] = useState<number>(() => {
-    return Math.min(5, Math.max(1, Number(settings?.dailyTradesLimit) || 5));
-  });
+  const [pendingLimit, setPendingLimit] = useState<number | null>(null);
+  const dailyLimit = pendingLimit ?? Math.min(5, Math.max(1, Number(settings.dailyTradesLimit) || 5));
   const [isSavingLimit, setIsSavingLimit] = useState(false);
   const [limitSavedMsg, setLimitSavedMsg] = useState(false);
 
-  useEffect(() => {
-    if (settings?.dailyTradesLimit) {
-      setDailyLimit(Math.min(5, Math.max(1, Number(settings.dailyTradesLimit))));
-    }
-  }, [settings?.dailyTradesLimit]);
 
   const handleUpdateDailyLimit = async (val: number) => {
     const capped = Math.min(5, Math.max(1, val));
-    setDailyLimit(capped);
+    setPendingLimit(capped);
     setIsSavingLimit(true);
     try {
       const updated: AppSettings = { ...settings, dailyTradesLimit: capped };
@@ -78,10 +75,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
       setLimitSavedMsg(true);
       setTimeout(() => setLimitSavedMsg(false), 2000);
-      onSettingsUpdated();
+      await onSettingsUpdated();
     } catch (err) {
       console.error('Failed to update daily trades limit:', err);
     } finally {
+      setPendingLimit(null);
       setIsSavingLimit(false);
     }
   };
@@ -125,26 +123,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (userId) loadAuditLogs();
-  }, [settings, userId]);
-
-  const loadAuditLogs = async () => {
     if (!userId) return;
-    try {
-      const logs = await auditApi.getRecent(userId, 15);
-      setAuditLogs(logs);
-    } catch (err) {
-      console.error('Failed to load audit logs:', err);
-    }
-  };
+    let cancelled = false;
+    auditApi.getRecent(userId, 15).then(logs => {
+      if (!cancelled) setAuditLogs(logs);
+    }).catch(error => console.error('Failed to load audit logs:', error));
+    return () => { cancelled = true; };
+  }, [settings, userId]);
 
   const handleExportBackup = () => {
     const backupData = {
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
-      appName: 'TradeFlow Cloud Database',
-      settings,
-      note: 'Your data is securely stored in Supabase cloud PostgreSQL.',
+      appName: 'TradeFlow',
+      settings, trades, days,
+      notes: notesApi.getLocal(userId),
+      note: 'Local snapshot. Remote screenshots are linked, not embedded.',
     };
     const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -178,18 +172,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       }
 
       // 2. Wipe all user data from Supabase (trades, daily checklist records, violations, audit logs)
-      await Promise.allSettled([
+      const resetResults = await Promise.all([
         supabase.from('trades').delete().eq('user_id', userId),
-        supabase.from('daily_records').delete().eq('user_id', userId),
+        supabase.from('daily_records').delete().eq('user_id', userId).neq('record_date', '1970-01-01'),
         supabase.from('rule_violations').delete().eq('user_id', userId),
         supabase.from('audit_logs').delete().eq('user_id', userId),
       ]);
 
-      // 3. Reset profile balance to initial capital
-      await supabase
+      for (const result of resetResults) if (result.error) throw result.error;
+
+      const { error: balanceError } = await supabase
         .from('profiles')
         .update({ current_balance: settings.initialCapital } as never)
         .eq('id', userId);
+
+      if (balanceError) throw balanceError;
 
       // 4. Log the reset event & clear local challenge storage
       try {
@@ -413,7 +410,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </h3>
         </div>
         <p className="text-xs text-[#786F66] dark:text-[#94A3B8] leading-relaxed">
-          TradeFlow synchronizes your trading records directly with Supabase PostgreSQL cloud database. You can export a snapshot backup anytime or reset all account data with password verification.
+          {userId === LOCAL_ID ? 'Local mode stores records in this browser. Export a snapshot before clearing site data.' : 'Export the records loaded on this device. Resetting cloud history requires your account password.'}
         </p>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
@@ -425,8 +422,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Export Data Snapshot (.json)
           </button>
 
-          {/* Reset All Data Button (Requirement 3) */}
-          <button
+          {userId && userId !== LOCAL_ID && <button
             onClick={() => {
               setConfirmEmail('');
               setConfirmPassword('');
@@ -436,8 +432,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="px-4 py-2 rounded-xl bg-[#FEECEB] dark:bg-[#321B1B] hover:bg-[#FCD8D6] dark:hover:bg-[#422020] border border-[#FCA5A5] dark:border-[#7F1D1D] text-[#DC2626] dark:text-[#F87171] text-xs font-bold flex items-center gap-2 transition-all cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
-            Reset All Account Data
-          </button>
+            Reset Trading History
+          </button>}
         </div>
       </div>
 
@@ -612,7 +608,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               {resetSuccess && (
                 <div className="p-3 bg-[#E8F8EE] dark:bg-[#132A1C] border border-[#B7ECC8] dark:border-[#1E4D30] rounded-xl text-xs text-[#15803D] dark:text-[#34D399] flex items-center gap-2">
-                  <Check className="w-4 h-4" /> All data successfully wiped and reset!
+                  <Check className="w-4 h-4" /> Cloud trading history reset. Personal notes were retained.
                 </div>
               )}
 

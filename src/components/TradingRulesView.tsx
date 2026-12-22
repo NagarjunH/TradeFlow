@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { 
   Shield, 
   Calendar as CalendarIcon, 
@@ -13,7 +13,6 @@ import {
   Pause, 
   Brain, 
   Info, 
-  Pencil, 
   BarChart3, 
   Trophy, 
   AlertTriangle, 
@@ -51,51 +50,24 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
   // Navigation tabs state
   const [activeTab, setActiveTab] = useState('daily-checklist');
 
-  // Checklist items state (Default unchecked until user saves or checks them)
-  const [checklist, setChecklist] = useState({
-    rule1: false, // Risk 0.5 - 1% per trade
-    rule2: false, // Daily max loss limit respected
-    rule3: false, // SL pre-defined & never widened
-    rule4: false, // No setup = No trade
-    rule5: false, // SMC sequence verified (HTF -> Liquidity -> MSS -> POI)
-    rule6: false, // No FOMO / Revenge trading
-    rule7: false, // Economic calendar checked
-  });
-
-  const [dailyNotes, setDailyNotes] = useState('');
+  const activeDate = currentDate;
+  const todayRecord = days.find(day => day.date === activeDate);
+  const rules = todayRecord?.rules;
+  const savedChecks = {
+    rule1: Boolean(rules?.riskManagement),
+    rule2: Boolean(rules?.dailyLossLimit),
+    rule3: Boolean(rules?.slPredefined),
+    rule4: Boolean(rules?.noAveragingDown),
+    rule5: Boolean(rules?.htfContextClear),
+    rule6: Boolean(rules?.smcSequenceFollowed),
+    rule7: Boolean(rules?.noEmotionalTrade),
+  };
+  const [draft, setDraft] = useState<typeof savedChecks | null>(null);
+  const [noteDraft, setNoteDraft] = useState<string | null>(null);
+  const checklist = draft ?? savedChecks;
+  const dailyNotes = noteDraft ?? todayRecord?.closingNotes ?? '';
   const [isSaved, setIsSaved] = useState(false);
   const [isDateDropdownOpen, setIsDateDropdownOpen] = useState(false);
-
-  // Active date from props
-  const activeDate = currentDate || '2026-10-05';
-
-  // Sync checklist state whenever activeDate or days changes
-  useEffect(() => {
-    const todayRecord = days.find((d) => d.date === activeDate);
-    if (todayRecord && todayRecord.rules) {
-      setChecklist({
-        rule1: Boolean(todayRecord.rules.riskManagement),
-        rule2: Boolean(todayRecord.rules.dailyLossLimit),
-        rule3: Boolean(todayRecord.rules.slPredefined),
-        rule4: Boolean(todayRecord.rules.noAveragingDown),
-        rule5: Boolean(todayRecord.rules.htfContextClear),
-        rule6: Boolean(todayRecord.rules.smcSequenceFollowed),
-        rule7: Boolean(todayRecord.rules.noEmotionalTrade),
-      });
-      setDailyNotes(todayRecord.closingNotes || '');
-    } else {
-      setChecklist({
-        rule1: false,
-        rule2: false,
-        rule3: false,
-        rule4: false,
-        rule5: false,
-        rule6: false,
-        rule7: false,
-      });
-      setDailyNotes('');
-    }
-  }, [activeDate, days]);
 
   // Violation tracker state
   const [selectedViolation, setSelectedViolation] = useState<string | null>(null);
@@ -116,6 +88,9 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
   const todayTradesCount = todayTrades.length;
   const todayPnl = todayTrades.reduce((acc, t) => acc + (t.pnl || 0), 0);
   const todayPnlR = todayTrades.reduce((acc, t) => acc + (t.rMultiple || 0), 0);
+  const limit = Math.abs(settings.dailyLossLimitR);
+  const used = Math.max(0, -todayPnlR);
+  const usedPct = limit ? Math.round(100 * used / limit) : 0;
   const currSymbol = settings.currency === 'USD' ? '$' : '₹';
 
   const formatDateDisplay = (isoDate: string) => {
@@ -140,7 +115,7 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
   };
 
   const toggleChecklist = (key: keyof typeof checklist) => {
-    setChecklist((prev) => ({ ...prev, [key]: !prev[key] }));
+    setDraft({ ...checklist, [key]: !checklist[key] });
   };
 
   const checkedCount = Object.values(checklist).filter(Boolean).length;
@@ -161,8 +136,9 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
   const handleSaveDailyRules = async () => {
     try {
       if (userId) {
-        // Save directly to Supabase daily_records table
+        const previous = days.find(d => d.date === activeDate);
         await dailyApi.upsert({
+          ...previous,
           date: activeDate,
           rules: {
             riskManagement: checklist.rule1,
@@ -172,10 +148,10 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
             htfContextClear: checklist.rule5,
             smcSequenceFollowed: checklist.rule6,
             noEmotionalTrade: checklist.rule7,
-            newsChecked: false,
+            newsChecked: previous?.rules?.newsChecked ?? false,
           },
-          isNoTradeDay: false,
-          isDayClosed: false,
+          isNoTradeDay: previous?.isNoTradeDay ?? false,
+          isDayClosed: previous?.isDayClosed ?? false,
           closingNotes: dailyNotes,
           updatedAt: new Date().toISOString(),
         }, userId);
@@ -191,19 +167,25 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
       onRefresh();
     } catch (err) {
       console.error('Failed to save daily checklist:', err);
-      setIsSaved(true);
-      setTimeout(() => setIsSaved(false), 2500);
+      setIsSaved(false);
+      window.alert('Checklist could not be saved. Please retry.');
     }
   };
 
   const handleLogViolation = async () => {
+    if (userId === '00000000-0000-0000-0000-000000000000') {
+      setNoteDraft([dailyNotes, selectedViolation, violationDetails].filter(Boolean).join('\n'));
+      window.alert('Violation added to your notes. Save Daily Rules to keep it on this device.');
+      return;
+    }
     if (!selectedViolation && !violationDetails) return;
     try {
       if (userId) {
         await auditApi.add(
           userId,
           'UPDATE',
-          `Logged violation: ${selectedViolation || 'Unspecified'} - ${violationDetails || 'No additional details'}`
+          `Logged violation: ${selectedViolation || 'Unspecified'} - ${violationDetails || 'No additional details'}`,
+          undefined, true
         );
       }
       setViolationLogged(true);
@@ -213,13 +195,9 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
         setViolationDetails('');
       }, 2500);
       onRefresh();
-    } catch {
-      setViolationLogged(true);
-      setTimeout(() => {
-        setViolationLogged(false);
-        setSelectedViolation(null);
-        setViolationDetails('');
-      }, 2500);
+    } catch (error) {
+      console.error('Cannot log violation', error);
+      window.alert('Violation not saved. Please retry.');
     }
   };
 
@@ -234,7 +212,7 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
   ];
 
   return (
-    <div className="space-y-5 animate-fade-in pb-12 select-none">
+    <div className="rules-view space-y-5 animate-fade-in pb-12">
       {/* 1. Header & Discipline Motto */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -265,6 +243,7 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
           return (
             <button
               key={tab.id}
+              aria-pressed={isActive}
               onClick={() => setActiveTab(tab.id)}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                 isActive
@@ -307,7 +286,7 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
               <button 
                 type="button"
                 onClick={() => setIsDateDropdownOpen(!isDateDropdownOpen)}
-                className="px-2.5 py-1 bg-[#F2ECE0] hover:bg-[#EAE2D3] border border-[#E2D8C9] hover:border-[#DB9F35] rounded-lg text-[11px] font-semibold text-[#5A5043] flex items-center gap-1.5 shrink-0 cursor-pointer transition-all shadow-2xs group"
+                className="px-2.5 py-1 bg-[#F2ECE0] dark:bg-[#1C2331] hover:bg-[#EAE2D3] dark:hover:bg-[#283449] border border-[#E2D8C9] dark:border-[#334155] hover:border-[#DB9F35] rounded-lg text-[11px] font-semibold text-[#5A5043] flex items-center gap-1.5 shrink-0 cursor-pointer transition-all shadow-2xs group"
                 title="Click to change active trading date"
               >
                 <CalendarIcon className="w-3.5 h-3.5 text-[#DB9F35] group-hover:scale-110 transition-transform" />
@@ -380,7 +359,7 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
                     Daily max loss limit respected
                   </h3>
                   <p className="text-[10px] text-[#786F66]">
-                    Stop trading after -2R loss.
+                    Stop trading after a {limit}R loss.
                   </p>
                 </div>
               </div>
@@ -582,7 +561,7 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
             </label>
             <textarea
               value={dailyNotes}
-              onChange={(e) => setDailyNotes(e.target.value)}
+              onChange={(e) => setNoteDraft(e.target.value)}
               placeholder="Write your thoughts for today..."
               className="w-full bg-[#FAF6EE] border border-[#E7E0D6] rounded-xl p-3 text-xs text-[#1F1A16] placeholder:text-[#9E958C] focus:outline-none focus:border-[#DB9F35] resize-none h-20 shadow-2xs font-sans"
             />
@@ -622,7 +601,7 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
 
               <span className="px-2 py-0.5 rounded-full bg-[#E8F8EE] border border-[#B7ECC8] text-[10px] font-bold text-[#15803D] flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#15803D]" />
-                ACTIVE
+                {limit && used >= limit ? "LIMIT REACHED" : "MONITORING"}
               </span>
             </div>
 
@@ -631,10 +610,7 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
               <div className="flex items-center justify-between py-1 border-b border-[#E7E0D6]/60">
                 <span className="text-[#5A5043] font-medium">Daily Loss Limit</span>
                 <div className="flex items-center gap-1.5">
-                  <span className="font-bold text-[#1F1A16]">-2R</span>
-                  <button className="text-[#9E958C] hover:text-[#1F1A16]">
-                    <Pencil className="w-3 h-3" />
-                  </button>
+                  <span className="font-bold text-[#1F1A16]">-{limit}R</span>
                 </div>
               </div>
 
@@ -647,7 +623,7 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
 
               <div className="flex items-center justify-between py-1 border-b border-[#E7E0D6]/60">
                 <span className="text-[#5A5043] font-medium">Remaining Risk</span>
-                <span className="font-bold text-[#15803D]">0.5R</span>
+                <span className="font-bold text-[#15803D]">{Math.max(0, limit - used).toFixed(2)}R</span>
               </div>
 
               <div className="flex items-center justify-between py-1">
@@ -660,10 +636,10 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
             <div className="pt-1">
               <div className="flex items-center gap-3">
                 <div className="flex-1 h-2 bg-[#E6DFD5] rounded-full overflow-hidden">
-                  <div className="h-full bg-[#15803D] rounded-full w-[75%] transition-all duration-500" />
+                  <div className="h-full bg-[#15803D] rounded-full transition-all duration-500" style={{ width: Math.min(100, usedPct) + "%" }} />
                 </div>
                 <span className="text-[10px] font-semibold text-[#786F66] whitespace-nowrap">
-                  75% used
+                  {usedPct}% used
                 </span>
               </div>
             </div>
@@ -690,13 +666,13 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
 
               <span className="px-2 py-0.5 rounded-full bg-[#E8F8EE] border border-[#B7ECC8] text-[10px] font-bold text-[#15803D] flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#15803D]" />
-                ON TRACK
+                {checkedCount === 7 ? "COMPLETE" : "IN REVIEW"}
               </span>
             </div>
 
             <div>
               <p className="text-[10px] text-[#786F66] leading-tight">
-                You are following your plan.
+                {checkedCount} of 7 rules checked.
               </p>
               <p className="text-[10px] text-[#786F66] leading-tight">
                 Stay patient and execute only high-probability setups.
@@ -804,7 +780,7 @@ export const TradingRulesView: React.FC<TradingRulesViewProps> = ({
                   Rule Engine
                 </h3>
                 <p className="text-[10px] text-[#786F66] mt-0.5">
-                  Auto-enforcement to keep you disciplined.
+                  Preview only. Change active limits in Settings.
                 </p>
               </div>
             </div>

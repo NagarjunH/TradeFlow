@@ -31,6 +31,7 @@ CREATE POLICY "Users can insert own profile"  ON public.profiles FOR INSERT WITH
 CREATE TABLE IF NOT EXISTS public.user_settings (
   user_id              UUID PRIMARY KEY REFERENCES public.profiles(id) ON DELETE CASCADE,
   risk_per_trade       NUMERIC(5,2) NOT NULL DEFAULT 1.0,
+  daily_trades_limit   INTEGER NOT NULL DEFAULT 5 CHECK (daily_trades_limit BETWEEN 1 AND 5),
   daily_loss_limit_r   NUMERIC(5,2) NOT NULL DEFAULT 2.0,
   max_open_trades      INTEGER NOT NULL DEFAULT 1,
   protection_mode      TEXT NOT NULL DEFAULT 'HARD_LOCK' CHECK (protection_mode IN ('HARD_LOCK', 'SOFT_WARNING')),

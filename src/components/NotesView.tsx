@@ -1,3 +1,4 @@
+import { useDateFilter } from '../contexts/useDateFilter';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   FileText,
@@ -338,20 +339,13 @@ export const NotesView: React.FC<NotesViewProps> = ({
   selectedDate,
   userId,
 }) => {
-  const [notes, setNotes] = useState<TraderNote[]>(() => notesApi.getLocal());
+  const [notes, setNotes] = useState<TraderNote[]>(() => notesApi.getLocal(userId));
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'offline'>('offline');
 
   const [activeCategory, setActiveCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'notebook' | 'trade_notes'>('notebook');
-  const [filterByDate, setFilterByDate] = useState<boolean>(Boolean(selectedDate));
-
-  // Automatically sync when selectedDate changes from TopHeader
-  useEffect(() => {
-    if (selectedDate) {
-      setFilterByDate(true);
-    }
-  }, [selectedDate]);
+  const [filterByDate, setFilterByDate] = useDateFilter(selectedDate);
 
   // Modal & Reader State
   const [isEditorOpen, setIsEditorOpen] = useState(false);
@@ -413,7 +407,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
             const cloudNotes = await notesApi.getCloud(userId);
             if (cloudNotes && cloudNotes.length > 0) {
               setNotes(cloudNotes);
-              notesApi.saveLocal(cloudNotes);
+              notesApi.saveLocal(cloudNotes, userId);
               setSyncStatus('synced');
             }
           } catch (err) {
@@ -534,7 +528,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
     }
 
     setNotes(nextNotes);
-    notesApi.saveLocal(nextNotes);
+    notesApi.saveLocal(nextNotes, userId);
     setIsEditorOpen(false);
     setViewingNote(savedNote);
 
@@ -550,7 +544,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
     if (window.confirm('Delete this note?')) {
       const nextNotes = notes.filter((n) => n.id !== id);
       setNotes(nextNotes);
-      notesApi.saveLocal(nextNotes);
+      notesApi.saveLocal(nextNotes, userId);
       if (viewingNote?.id === id) {
         setViewingNote(null);
       }
@@ -565,7 +559,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
   const handleTogglePin = async (id: string) => {
     const nextNotes = notes.map((n) => (n.id === id ? { ...n, isPinned: !n.isPinned } : n));
     setNotes(nextNotes);
-    notesApi.saveLocal(nextNotes);
+    notesApi.saveLocal(nextNotes, userId);
     if (viewingNote?.id === id) {
       setViewingNote((prev) => prev ? { ...prev, isPinned: !prev.isPinned } : null);
     }
@@ -599,7 +593,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
     const nextNotes = notes.map((n) => (n.id === updatedNote.id ? updatedNote : n));
     setViewingNote(updatedNote);
     setNotes(nextNotes);
-    notesApi.saveLocal(nextNotes);
+    notesApi.saveLocal(nextNotes, userId);
 
     if (userId && userId !== '00000000-0000-0000-0000-000000000000') {
       await notesApi.saveCloud(userId, nextNotes);
